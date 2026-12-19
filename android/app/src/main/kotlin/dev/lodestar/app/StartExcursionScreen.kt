@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,6 +65,7 @@ fun LodestarStartFlow(
         ActiveExcursionCodeScreen(
             excursion = activeExcursion,
             deviceHeadingDeg = uiState.deviceHeadingDeg,
+            showCalibrationPrompt = uiState.showCalibrationPrompt,
             targets = uiState.targets,
             focusedTarget = uiState.focusedTarget,
             participants = uiState.participants,
@@ -182,6 +184,7 @@ private fun ExcursionEntryScreen(
 private fun ActiveExcursionCodeScreen(
     excursion: ActiveExcursion,
     deviceHeadingDeg: Double,
+    showCalibrationPrompt: Boolean,
     targets: List<CompassTarget>,
     focusedTarget: CompassTarget?,
     participants: List<ParticipantView>,
@@ -245,6 +248,22 @@ private fun ActiveExcursionCodeScreen(
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+        if (showCalibrationPrompt) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                ),
+            ) {
+                Text(
+                    text = stringResource(R.string.compass_calibration_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
         }
         Spacer(modifier = Modifier.height(16.dp))
         CompassDial(

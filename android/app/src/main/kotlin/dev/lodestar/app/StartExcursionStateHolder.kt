@@ -5,12 +5,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.lodestar.shared.ActiveExcursion
 import dev.lodestar.shared.ClientEvent
+import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.DisplayNameValidator
 import dev.lodestar.shared.ExcursionConnection
 import dev.lodestar.shared.ExcursionSocketFactory
 import dev.lodestar.shared.ExcursionSocketListener
 import dev.lodestar.shared.GeoPoint
 import dev.lodestar.shared.Geospatial
+import dev.lodestar.shared.HeadingSource
+import dev.lodestar.shared.HybridHeadingController
 import dev.lodestar.shared.JoinCodeFormatter
 import dev.lodestar.shared.LodestarClient
 import dev.lodestar.shared.LodestarError
@@ -58,6 +61,8 @@ data class StartExcursionUiState(
     val participants: List<ParticipantView> = emptyList(),
     val selfPosition: GeoPoint? = null,
     val deviceHeadingDeg: Double = 0.0,
+    val headingSource: HeadingSource = HeadingSource.MAGNETOMETER,
+    val needsCalibration: Boolean = false,
     val positions: Map<String, PositionView> = emptyMap(),
     val focusedTargetId: String? = null,
 ) {
@@ -99,12 +104,16 @@ data class StartExcursionUiState(
 
     val focusedTarget: CompassTarget?
         get() = targets.firstOrNull { it.isFocused }
+
+    val showCalibrationPrompt: Boolean
+        get() = needsCalibration && headingSource != HeadingSource.GPS_COURSE
 }
 
 class StartExcursionStateHolder(
     private val client: LodestarClient,
     private val socketFactory: ExcursionSocketFactory,
     private val scope: CoroutineScope,
+    private val headingController: HybridHeadingController = HybridHeadingController(),
 ) {
     private val _uiState = MutableStateFlow(StartExcursionUiState())
     val uiState: StateFlow<StartExcursionUiState> = _uiState.asStateFlow()
@@ -155,11 +164,15 @@ class StartExcursionStateHolder(
 
     fun onLeaveExcursion() {
         closeActiveConnection()
+        headingController.reset()
         _uiState.update {
             it.copy(
                 activeExcursion = null,
                 participants = emptyList(),
                 selfPosition = null,
+                deviceHeadingDeg = 0.0,
+                headingSource = HeadingSource.MAGNETOMETER,
+                needsCalibration = false,
                 positions = emptyMap(),
                 focusedTargetId = null,
                 errorMessage = null,
@@ -167,30 +180,41 @@ class StartExcursionStateHolder(
         }
     }
 
-    fun onDeviceHeadingChanged(headingDeg: Double) {
-        if (!headingDeg.isFinite()) return
-        val normalized = Geospatial.normalizeDegrees360(headingDeg)
-        _uiState.update { it.copy(deviceHeadingDeg = normalized) }
-    }
-
-    fun onSelfPositionChanged(
-        position: GeoPoint,
-        accuracyMeters: Double? = null,
-        headingDeg: Double? = null,
-        recordedAt: String,
-    ) {
-        _uiState.update { it.copy(selfPosition = position, errorMessage = null) }
-        val connection = activeConnection ?: return
-        connection.send(
-            ClientEvent.PositionUpdate(
-                lat = position.latDeg,
-                lng = position.lngDeg,
-                altMeters = position.altMeters,
-                headingDeg = headingDeg,
-                accuracyMeters = accuracyMeters,
-                recordedAt = recordedAt,
-            ),
-        )
+    fun onSensorEvent(event: DeviceSensorEvent) {
+        val fused = headingController.onSensorEvent(event)
+        when (event) {
+            is DeviceSensorEvent.MagneticHeading -> _uiState.update {
+                it.copy(
+                    deviceHeadingDeg = fused.headingDeg,
+                    headingSource = fused.source,
+                    needsCalibration = fused.needsCalibration,
+                )
+            }
+            is DeviceSensorEvent.MagnetometerAccuracyChanged -> _uiState.update {
+                it.copy(needsCalibration = fused.needsCalibration)
+            }
+            is DeviceSensorEvent.PositionFix -> {
+                _uiState.update {
+                    it.copy(
+                        selfPosition = event.position,
+                        deviceHeadingDeg = fused.headingDeg,
+                        headingSource = fused.source,
+                        needsCalibration = fused.needsCalibration,
+                        errorMessage = null,
+                    )
+                }
+                activeConnection?.send(
+                    ClientEvent.PositionUpdate(
+                        lat = event.position.latDeg,
+                        lng = event.position.lngDeg,
+                        altMeters = event.position.altMeters,
+                        headingDeg = event.courseDeg,
+                        accuracyMeters = event.accuracyMeters,
+                        recordedAt = event.recordedAtIso,
+                    ),
+                )
+            }
+        }
     }
 
     fun onSelectTarget(targetId: String?) {
@@ -208,8 +232,9 @@ class StartExcursionStateHolder(
         when (outcome) {
             is LodestarOutcome.Success -> {
                 val excursion = outcome.value
-                // Cleanly close any previous active Excursion connection before opening the new one
+                // Cleanly close any previous active Excursion connection and reset sensor fusion
                 closeActiveConnection()
+                headingController.reset()
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -217,6 +242,9 @@ class StartExcursionStateHolder(
                         activeExcursion = excursion,
                         participants = emptyList(),
                         selfPosition = null,
+                        deviceHeadingDeg = 0.0,
+                        headingSource = HeadingSource.MAGNETOMETER,
+                        needsCalibration = false,
                         positions = emptyMap(),
                         focusedTargetId = null,
                     )
@@ -315,13 +343,7 @@ class StartExcursionViewModel(
     fun onJoinCodeChange(value: String) = holder.onJoinCodeChange(value)
     fun onSubmit() = holder.onSubmit()
     fun onLeaveExcursion() = holder.onLeaveExcursion()
-    fun onDeviceHeadingChanged(headingDeg: Double) = holder.onDeviceHeadingChanged(headingDeg)
-    fun onSelfPositionChanged(
-        position: GeoPoint,
-        accuracyMeters: Double? = null,
-        headingDeg: Double? = null,
-        recordedAt: String,
-    ) = holder.onSelfPositionChanged(position, accuracyMeters, headingDeg, recordedAt)
+    fun onSensorEvent(event: DeviceSensorEvent) = holder.onSensorEvent(event)
     fun onSelectTarget(targetId: String?) = holder.onSelectTarget(targetId)
 
     override fun onCleared() {

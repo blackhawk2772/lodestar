@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compass_calibration_hint">Compass accuracy low — move phone in a figure-8 to calibrate</string>
+</resources>
