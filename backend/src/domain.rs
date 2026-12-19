@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use chrono::{DateTime, Duration, Utc};
 use rand::rngs::OsRng;
 use rand::RngCore;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -17,6 +17,9 @@ const MAX_PARTICIPANTS: usize = 30;
 const DEFAULT_EXCURSION_TTL_HOURS: i64 = 24;
 const FAILED_JOIN_WINDOW_SECS: i64 = 60;
 const MAX_FAILED_JOINS_PER_WINDOW: usize = 5;
+const POSITION_TTL_SECS: i64 = 3_600;
+const WS_POSITION_WINDOW_SECS: i64 = 10;
+const MAX_POSITION_UPDATES_PER_WINDOW: usize = 10;
 const BROADCAST_CAPACITY: usize = 128;
 
 pub trait Clock: Send + Sync {
@@ -35,6 +38,7 @@ impl Clock for SystemClock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainError {
     InvalidDisplayName,
+    InvalidPosition,
     ExcursionNotFound,
     ExcursionFull,
     RateLimited,
@@ -81,6 +85,121 @@ impl fmt::Debug for JoinedExcursion {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    Participant,
+    Tracker,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PositionView {
+    pub target_id: Uuid,
+    pub target_kind: TargetKind,
+    pub lat: f64,
+    pub lng: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heading_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accuracy_m: Option<f64>,
+    pub recorded_at: DateTime<Utc>,
+    pub server_received_at: DateTime<Utc>,
+}
+
+impl fmt::Debug for PositionView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PositionView")
+            .field("target_id", &self.target_id)
+            .field("target_kind", &self.target_kind)
+            .field("lat", &"[REDACTED]")
+            .field("lng", &"[REDACTED]")
+            .field("alt_m", &"[REDACTED]")
+            .field("server_received_at", &self.server_received_at)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+pub struct PositionInput {
+    pub lat: f64,
+    pub lng: f64,
+    pub alt_m: Option<f64>,
+    pub heading_deg: Option<f64>,
+    pub accuracy_m: Option<f64>,
+    pub recorded_at: DateTime<Utc>,
+}
+
+impl PositionInput {
+    fn validate(&self) -> Result<(), DomainError> {
+        if !self.lat.is_finite() || !(-90.0..=90.0).contains(&self.lat) {
+            return Err(DomainError::InvalidPosition);
+        }
+        if !self.lng.is_finite() || !(-180.0..=180.0).contains(&self.lng) {
+            return Err(DomainError::InvalidPosition);
+        }
+        if let Some(alt) = self.alt_m {
+            if !alt.is_finite() || !(-1_000.0..=20_000.0).contains(&alt) {
+                return Err(DomainError::InvalidPosition);
+            }
+        }
+        if let Some(heading) = self.heading_deg {
+            if !heading.is_finite() || !(0.0..=360.0).contains(&heading) {
+                return Err(DomainError::InvalidPosition);
+            }
+        }
+        if let Some(acc) = self.accuracy_m {
+            if !acc.is_finite() || acc < 0.0 {
+                return Err(DomainError::InvalidPosition);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for PositionInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PositionInput")
+            .field("lat", &"[REDACTED]")
+            .field("lng", &"[REDACTED]")
+            .field("alt_m", &"[REDACTED]")
+            .field("recorded_at", &self.recorded_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientEvent {
+    PositionUpdate {
+        v: u8,
+        lat: f64,
+        lng: f64,
+        #[serde(default)]
+        alt_m: Option<f64>,
+        #[serde(default)]
+        heading_deg: Option<f64>,
+        #[serde(default)]
+        accuracy_m: Option<f64>,
+        recorded_at: DateTime<Utc>,
+    },
+}
+
+impl fmt::Debug for ClientEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClientEvent::PositionUpdate { v, recorded_at, .. } => f
+                .debug_struct("PositionUpdate")
+                .field("v", v)
+                .field("lat", &"[REDACTED]")
+                .field("lng", &"[REDACTED]")
+                .field("recorded_at", recorded_at)
+                .finish(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ParticipantView {
     pub participant_id: Uuid,
@@ -96,10 +215,20 @@ pub enum ServerEvent {
         excursion_id: Uuid,
         self_participant_id: Uuid,
         participants: Vec<ParticipantView>,
+        positions: Vec<PositionView>,
     },
     ParticipantJoined {
         v: u8,
         participant: ParticipantView,
+    },
+    PositionBroadcast {
+        v: u8,
+        position: PositionView,
+    },
+    Error {
+        v: u8,
+        code: &'static str,
+        message: &'static str,
     },
 }
 
@@ -117,6 +246,81 @@ pub struct WsConnectionHandle {
 impl WsConnectionHandle {
     pub fn participant_id(&self) -> Uuid {
         self.participant_id
+    }
+
+    /// Parses and handles an inbound WebSocket text frame.
+    /// Enforces the per-participant WS frame rate limit *before* parsing or bounds validation
+    /// so malformed or invalid frames cannot bypass rate limiting.
+    pub fn handle_client_text(&self, raw: &str) -> Option<ServerEvent> {
+        if let Err(err) = self
+            .store
+            .check_ws_frame_rate(self.excursion_id, self.participant_id)
+        {
+            return Some(match err {
+                DomainError::RateLimited => ServerEvent::Error {
+                    v: 1,
+                    code: "rate_limited",
+                    message: "position update rate limit exceeded",
+                },
+                _ => ServerEvent::Error {
+                    v: 1,
+                    code: "excursion_not_found",
+                    message: "excursion is no longer active",
+                },
+            });
+        }
+
+        let Ok(event) = serde_json::from_str::<ClientEvent>(raw) else {
+            return Some(ServerEvent::Error {
+                v: 1,
+                code: "invalid_message",
+                message: "invalid client message",
+            });
+        };
+
+        match event {
+            ClientEvent::PositionUpdate {
+                v,
+                lat,
+                lng,
+                alt_m,
+                heading_deg,
+                accuracy_m,
+                recorded_at,
+            } => {
+                if v != 1 {
+                    return Some(ServerEvent::Error {
+                        v: 1,
+                        code: "invalid_position",
+                        message: "unsupported protocol version",
+                    });
+                }
+                let input = PositionInput {
+                    lat,
+                    lng,
+                    alt_m,
+                    heading_deg,
+                    accuracy_m,
+                    recorded_at,
+                };
+                match self
+                    .store
+                    .update_position(self.excursion_id, self.participant_id, input)
+                {
+                    Ok(()) => None,
+                    Err(DomainError::InvalidPosition) => Some(ServerEvent::Error {
+                        v: 1,
+                        code: "invalid_position",
+                        message: "position coordinates or metadata are out of bounds",
+                    }),
+                    Err(_) => Some(ServerEvent::Error {
+                        v: 1,
+                        code: "excursion_not_found",
+                        message: "excursion is no longer active",
+                    }),
+                }
+            }
+        }
     }
 
     /// Returns the next event for this connection, starting with the initial `Snapshot`,
@@ -150,6 +354,9 @@ fn should_skip_self_event(event: &ServerEvent, self_id: Uuid) -> bool {
     matches!(
         event,
         ServerEvent::ParticipantJoined { participant, .. } if participant.participant_id == self_id
+    ) || matches!(
+        event,
+        ServerEvent::PositionBroadcast { position, .. } if position.target_id == self_id
     )
 }
 
@@ -158,6 +365,7 @@ struct ParticipantRecord {
     display_name: String,
     token_hash: [u8; 32],
     joined_at: DateTime<Utc>,
+    position_update_timestamps: Vec<DateTime<Utc>>,
 }
 
 struct ExcursionRecord {
@@ -165,6 +373,7 @@ struct ExcursionRecord {
     host_participant_id: Uuid,
     expires_at: DateTime<Utc>,
     participants: HashMap<Uuid, ParticipantRecord>,
+    positions: HashMap<Uuid, PositionView>,
     tx: broadcast::Sender<ServerEvent>,
 }
 
@@ -228,6 +437,7 @@ impl ExcursionStore {
             display_name: trimmed.to_string(),
             token_hash,
             joined_at: now,
+            position_update_timestamps: Vec::new(),
         };
 
         let mut participants = HashMap::new();
@@ -240,6 +450,7 @@ impl ExcursionStore {
             host_participant_id: participant_id,
             expires_at,
             participants,
+            positions: HashMap::new(),
             tx,
         };
 
@@ -309,6 +520,7 @@ impl ExcursionStore {
             display_name: trimmed.to_string(),
             token_hash,
             joined_at: now,
+            position_update_timestamps: Vec::new(),
         };
         excursion.participants.insert(participant_id, participant);
 
@@ -355,7 +567,7 @@ impl ExcursionStore {
 
         let self_participant_id = self_participant.id;
         let rx = excursion.tx.subscribe();
-        let snapshot = snapshot_for_excursion(excursion, self_participant_id);
+        let snapshot = snapshot_for_excursion(excursion, self_participant_id, now);
 
         Ok(WsConnectionHandle {
             excursion_id,
@@ -366,6 +578,81 @@ impl ExcursionStore {
         })
     }
 
+    fn check_ws_frame_rate(
+        &self,
+        excursion_id: Uuid,
+        participant_id: Uuid,
+    ) -> Result<(), DomainError> {
+        let now = self.clock.now();
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let excursion = store
+            .excursions
+            .get_mut(&excursion_id)
+            .ok_or(DomainError::ExcursionNotFound)?;
+
+        if now >= excursion.expires_at {
+            return Err(DomainError::ExcursionNotFound);
+        }
+
+        let participant = excursion
+            .participants
+            .get_mut(&participant_id)
+            .ok_or(DomainError::Unauthorized)?;
+
+        let cutoff = now - Duration::seconds(WS_POSITION_WINDOW_SECS);
+        participant
+            .position_update_timestamps
+            .retain(|ts| *ts > cutoff);
+        if participant.position_update_timestamps.len() >= MAX_POSITION_UPDATES_PER_WINDOW {
+            return Err(DomainError::RateLimited);
+        }
+        participant.position_update_timestamps.push(now);
+        Ok(())
+    }
+
+    fn update_position(
+        &self,
+        excursion_id: Uuid,
+        participant_id: Uuid,
+        input: PositionInput,
+    ) -> Result<(), DomainError> {
+        input.validate()?;
+        let now = self.clock.now();
+
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let excursion = store
+            .excursions
+            .get_mut(&excursion_id)
+            .ok_or(DomainError::ExcursionNotFound)?;
+
+        if now >= excursion.expires_at {
+            return Err(DomainError::ExcursionNotFound);
+        }
+
+        if !excursion.participants.contains_key(&participant_id) {
+            return Err(DomainError::Unauthorized);
+        }
+
+        let position = PositionView {
+            target_id: participant_id,
+            target_kind: TargetKind::Participant,
+            lat: input.lat,
+            lng: input.lng,
+            alt_m: input.alt_m,
+            heading_deg: input.heading_deg,
+            accuracy_m: input.accuracy_m,
+            recorded_at: input.recorded_at,
+            server_received_at: now,
+        };
+        excursion.positions.insert(participant_id, position.clone());
+
+        let _ = excursion
+            .tx
+            .send(ServerEvent::PositionBroadcast { v: 1, position });
+
+        Ok(())
+    }
+
     fn build_snapshot(&self, excursion_id: Uuid, self_participant_id: Uuid) -> Option<ServerEvent> {
         let now = self.clock.now();
         let store = self.inner.read().expect("excursion store lock poisoned");
@@ -374,11 +661,15 @@ impl ExcursionStore {
         {
             return None;
         }
-        Some(snapshot_for_excursion(excursion, self_participant_id))
+        Some(snapshot_for_excursion(excursion, self_participant_id, now))
     }
 }
 
-fn snapshot_for_excursion(excursion: &ExcursionRecord, self_participant_id: Uuid) -> ServerEvent {
+fn snapshot_for_excursion(
+    excursion: &ExcursionRecord,
+    self_participant_id: Uuid,
+    now: DateTime<Utc>,
+) -> ServerEvent {
     let mut sorted: Vec<&ParticipantRecord> = excursion.participants.values().collect();
     sorted.sort_by_key(|p| p.joined_at);
 
@@ -391,11 +682,21 @@ fn snapshot_for_excursion(excursion: &ExcursionRecord, self_participant_id: Uuid
         })
         .collect();
 
+    let position_cutoff = now - Duration::seconds(POSITION_TTL_SECS);
+    let mut positions: Vec<PositionView> = excursion
+        .positions
+        .values()
+        .filter(|pos| pos.server_received_at > position_cutoff)
+        .cloned()
+        .collect();
+    positions.sort_by_key(|p| p.target_id);
+
     ServerEvent::Snapshot {
         v: 1,
         excursion_id: excursion.id,
         self_participant_id,
         participants,
+        positions,
     }
 }
 

@@ -4,16 +4,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.lodestar.shared.ActiveExcursion
+import dev.lodestar.shared.ClientEvent
 import dev.lodestar.shared.DisplayNameValidator
 import dev.lodestar.shared.ExcursionConnection
 import dev.lodestar.shared.ExcursionSocketFactory
 import dev.lodestar.shared.ExcursionSocketListener
+import dev.lodestar.shared.GeoPoint
+import dev.lodestar.shared.Geospatial
 import dev.lodestar.shared.JoinCodeFormatter
 import dev.lodestar.shared.LodestarClient
 import dev.lodestar.shared.LodestarError
 import dev.lodestar.shared.LodestarNetwork
 import dev.lodestar.shared.LodestarOutcome
 import dev.lodestar.shared.ParticipantView
+import dev.lodestar.shared.PositionView
 import dev.lodestar.shared.ServerEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +32,22 @@ enum class EntryMode {
     JOIN,
 }
 
+data class CompassTarget(
+    val targetId: String,
+    val displayName: String,
+    val isHost: Boolean,
+    val relativeBearingDeg: Double?,
+    val distanceMeters: Double?,
+    val elevationDeltaMeters: Double?,
+    val isFocused: Boolean,
+) {
+    fun formattedSummary(waitingLabel: String): String {
+        val dist = distanceMeters?.let(Geospatial::formatDistance) ?: return waitingLabel
+        val elev = elevationDeltaMeters?.let { " · ${Geospatial.formatElevationDelta(it)}" }.orEmpty()
+        return "$dist$elev"
+    }
+}
+
 data class StartExcursionUiState(
     val mode: EntryMode = EntryMode.START,
     val displayName: String = "",
@@ -36,6 +56,10 @@ data class StartExcursionUiState(
     val errorMessage: String? = null,
     val activeExcursion: ActiveExcursion? = null,
     val participants: List<ParticipantView> = emptyList(),
+    val selfPosition: GeoPoint? = null,
+    val deviceHeadingDeg: Double = 0.0,
+    val positions: Map<String, PositionView> = emptyMap(),
+    val focusedTargetId: String? = null,
 ) {
     val canSubmit: Boolean
         get() {
@@ -46,6 +70,35 @@ data class StartExcursionUiState(
                 EntryMode.JOIN -> JoinCodeFormatter.normalizeOrNull(joinCodeInput) != null
             }
         }
+
+    val targets: List<CompassTarget>
+        get() {
+            val selfId = activeExcursion?.participantId
+            return participants
+                .filter { it.participantId != selfId }
+                .map { participant ->
+                    val pos = positions[participant.participantId]
+                    val vector = if (selfPosition != null && pos != null) {
+                        Geospatial.vectorTo(selfPosition, pos.toGeoPoint())
+                    } else {
+                        null
+                    }
+                    CompassTarget(
+                        targetId = participant.participantId,
+                        displayName = participant.displayName,
+                        isHost = participant.isHost,
+                        relativeBearingDeg = vector?.let {
+                            Geospatial.relativeBearingDegrees(it.bearingDeg, deviceHeadingDeg)
+                        },
+                        distanceMeters = vector?.distanceMeters,
+                        elevationDeltaMeters = vector?.elevationDeltaMeters,
+                        isFocused = participant.participantId == focusedTargetId,
+                    )
+                }
+        }
+
+    val focusedTarget: CompassTarget?
+        get() = targets.firstOrNull { it.isFocused }
 }
 
 class StartExcursionStateHolder(
@@ -106,8 +159,44 @@ class StartExcursionStateHolder(
             it.copy(
                 activeExcursion = null,
                 participants = emptyList(),
+                selfPosition = null,
+                positions = emptyMap(),
+                focusedTargetId = null,
                 errorMessage = null,
             )
+        }
+    }
+
+    fun onDeviceHeadingChanged(headingDeg: Double) {
+        if (!headingDeg.isFinite()) return
+        val normalized = Geospatial.normalizeDegrees360(headingDeg)
+        _uiState.update { it.copy(deviceHeadingDeg = normalized) }
+    }
+
+    fun onSelfPositionChanged(
+        position: GeoPoint,
+        accuracyMeters: Double? = null,
+        headingDeg: Double? = null,
+        recordedAt: String,
+    ) {
+        _uiState.update { it.copy(selfPosition = position, errorMessage = null) }
+        val connection = activeConnection ?: return
+        connection.send(
+            ClientEvent.PositionUpdate(
+                lat = position.latDeg,
+                lng = position.lngDeg,
+                altMeters = position.altMeters,
+                headingDeg = headingDeg,
+                accuracyMeters = accuracyMeters,
+                recordedAt = recordedAt,
+            ),
+        )
+    }
+
+    fun onSelectTarget(targetId: String?) {
+        _uiState.update { state ->
+            val next = if (state.focusedTargetId == targetId) null else targetId
+            state.copy(focusedTargetId = next)
         }
     }
 
@@ -127,6 +216,9 @@ class StartExcursionStateHolder(
                         errorMessage = null,
                         activeExcursion = excursion,
                         participants = emptyList(),
+                        selfPosition = null,
+                        positions = emptyMap(),
+                        focusedTargetId = null,
                     )
                 }
                 connectWebSocket(excursion)
@@ -157,7 +249,11 @@ class StartExcursionStateHolder(
                     when (event) {
                         is ServerEvent.Snapshot -> _uiState.update { state ->
                             if (!isCurrent(state)) return@update state
-                            state.copy(participants = event.participants)
+                            state.copy(
+                                participants = event.participants,
+                                positions = event.positions.associateBy { it.targetId },
+                                errorMessage = null,
+                            )
                         }
                         is ServerEvent.ParticipantJoined -> _uiState.update { state ->
                             if (!isCurrent(state)) return@update state
@@ -166,6 +262,17 @@ class StartExcursionStateHolder(
                             } else {
                                 state.copy(participants = state.participants + event.participant)
                             }
+                        }
+                        is ServerEvent.PositionBroadcast -> _uiState.update { state ->
+                            if (!isCurrent(state)) return@update state
+                            state.copy(
+                                positions = state.positions + (event.position.targetId to event.position),
+                                errorMessage = null,
+                            )
+                        }
+                        is ServerEvent.Error -> _uiState.update { state ->
+                            if (!isCurrent(state)) return@update state
+                            state.copy(errorMessage = event.message)
                         }
                     }
                 }
@@ -208,6 +315,14 @@ class StartExcursionViewModel(
     fun onJoinCodeChange(value: String) = holder.onJoinCodeChange(value)
     fun onSubmit() = holder.onSubmit()
     fun onLeaveExcursion() = holder.onLeaveExcursion()
+    fun onDeviceHeadingChanged(headingDeg: Double) = holder.onDeviceHeadingChanged(headingDeg)
+    fun onSelfPositionChanged(
+        position: GeoPoint,
+        accuracyMeters: Double? = null,
+        headingDeg: Double? = null,
+        recordedAt: String,
+    ) = holder.onSelfPositionChanged(position, accuracyMeters, headingDeg, recordedAt)
+    fun onSelectTarget(targetId: String?) = holder.onSelectTarget(targetId)
 
     override fun onCleared() {
         holder.dispose()

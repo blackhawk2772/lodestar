@@ -57,7 +57,7 @@ Lodestar v1 is an Android compass application backed by a single-container, in-m
   - `POST /v1/excursions/{id}/leave` — removes **Participant**; if **Host**, auto-promotes earliest remaining **Participant** to **Host** (or evicts **Excursion** if empty)
 - **WebSocket Contract (`GET /v1/excursions/{id}/ws`, Typed JSON with `v: 1` envelope)**:
   - Client → Server: `PositionUpdate` (lat, lng, optional alt/heading/accuracy, client timestamp), `SetPaused` (`paused: bool`)
-  - Server → Client: `Snapshot` (all current **Participants** with `is_host` + latest non-expired **Positions**, each tagged with `target_kind: "participant" | "tracker"`), `PositionBroadcast`, `ParticipantJoined`, `ParticipantLeft`, `HostChanged`, `ExcursionEnded`
+  - Server → Client: `Snapshot` (all current **Participants** with `is_host` + latest non-expired **Positions**, each tagged with `target_kind: "participant" | "tracker"`), `PositionBroadcast`, `ParticipantJoined`, `ParticipantLeft`, `HostChanged`, `ExcursionEnded`, `Error` (non-fatal frame validation or rate-limit feedback)
   - Reciprocity enforcement: while a **Participant** is paused, the WS send loop drops outbound `PositionBroadcast` frames to that socket; unpausing immediately sends a fresh `Snapshot`.
   - Protocol keepalive: server handles RFC 6455 Ping/Pong frames (client pings every 25s).
   - Disconnect grace: closing a WS marks the **Participant** disconnected without removing them; the TTL reaper evicts disconnected **Participants** after the grace window (30–60 min) and evicts stale **Positions** after their TTL.

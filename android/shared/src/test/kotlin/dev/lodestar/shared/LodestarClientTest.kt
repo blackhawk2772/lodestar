@@ -237,4 +237,48 @@ class LodestarClientTest {
             client.joinExcursion("K7M-9PX", "Sam")
         }
     }
+
+    @Test
+    fun positionEventsEncodeVersionAndDecodeGoldenFramesWithRedactedToString() {
+        val update = ClientEvent.PositionUpdate(
+            lat = 37.7749,
+            lng = -122.4194,
+            altMeters = 42.5,
+            headingDeg = 90.0,
+            accuracyMeters = 4.0,
+            recordedAt = "2026-12-19T20:00:00Z",
+        )
+        val encoded = LodestarJson.encodeToString(ClientEvent.serializer(), update)
+        assertTrue(encoded.contains(""""type":"position_update""""))
+        assertTrue(encoded.contains(""""v":1"""))
+        assertTrue(encoded.contains(""""lat":37.7749"""))
+        assertFalse(update.toString().contains("37.7749"))
+        assertFalse(update.toString().contains("-122.4194"))
+
+        val broadcastJson = """
+            {
+              "v": 1,
+              "type": "position_broadcast",
+              "position": {
+                "target_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                "target_kind": "participant",
+                "lat": 37.7749,
+                "lng": -122.4194,
+                "alt_m": 42.5,
+                "heading_deg": 90.0,
+                "accuracy_m": 4.0,
+                "recorded_at": "2026-12-19T20:00:00Z",
+                "server_received_at": "2026-12-19T20:00:01Z"
+              }
+            }
+        """.trimIndent()
+        val broadcast = assertIs<ServerEvent.PositionBroadcast>(
+            LodestarJson.decodeFromString(ServerEvent.serializer(), broadcastJson),
+        )
+        assertEquals(TargetKind.PARTICIPANT, broadcast.position.targetKind)
+        assertEquals(37.7749, broadcast.position.lat)
+        assertEquals(42.5, broadcast.position.altMeters)
+        assertFalse(broadcast.position.toString().contains("37.7749"))
+        assertTrue(broadcast.position.toString().contains("[REDACTED]"))
+    }
 }

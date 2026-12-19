@@ -1,9 +1,11 @@
 package dev.lodestar.app
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -12,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,7 @@ fun LodestarStartFlow(
     onJoinCodeChange: (String) -> Unit,
     onSubmitClick: () -> Unit,
     onLeaveClick: () -> Unit,
+    onSelectTarget: (String?) -> Unit,
     onCopyCode: (String) -> Unit,
     onShareCode: (String) -> Unit,
 ) {
@@ -59,8 +63,12 @@ fun LodestarStartFlow(
     } else {
         ActiveExcursionCodeScreen(
             excursion = activeExcursion,
+            deviceHeadingDeg = uiState.deviceHeadingDeg,
+            targets = uiState.targets,
+            focusedTarget = uiState.focusedTarget,
             participants = uiState.participants,
             errorMessage = uiState.errorMessage,
+            onSelectTarget = onSelectTarget,
             onCopyCode = onCopyCode,
             onShareCode = onShareCode,
             onLeaveClick = onLeaveClick,
@@ -173,8 +181,12 @@ private fun ExcursionEntryScreen(
 @Composable
 private fun ActiveExcursionCodeScreen(
     excursion: ActiveExcursion,
+    deviceHeadingDeg: Double,
+    targets: List<CompassTarget>,
+    focusedTarget: CompassTarget?,
     participants: List<ParticipantView>,
     errorMessage: String?,
+    onSelectTarget: (String?) -> Unit,
     onCopyCode: (String) -> Unit,
     onShareCode: (String) -> Unit,
     onLeaveClick: () -> Unit,
@@ -184,54 +196,46 @@ private fun ActiveExcursionCodeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = "Excursion Active",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(modifier = Modifier.height(16.dp))
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Join Code",
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = excursion.formattedJoinCode,
-                    style = MaterialTheme.typography.displaySmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    onCopyCode(excursion.formattedJoinCode)
-                    copied = true
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (copied) "Copied" else "Copy Code")
-            }
-            Button(
-                onClick = { onShareCode(excursion.formattedJoinCode) },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Share")
+                Column {
+                    Text(
+                        text = "Join Code",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Text(
+                        text = excursion.formattedJoinCode,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onCopyCode(excursion.formattedJoinCode)
+                            copied = true
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text(if (copied) "Copied" else "Copy")
+                    }
+                    Button(
+                        onClick = { onShareCode(excursion.formattedJoinCode) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                    ) {
+                        Text("Share")
+                    }
+                }
             }
         }
         if (errorMessage != null) {
@@ -242,10 +246,17 @@ private fun ActiveExcursionCodeScreen(
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+        CompassDial(
+            deviceHeadingDeg = deviceHeadingDeg,
+            targets = targets,
+            focusedTarget = focusedTarget,
+            onSelectTarget = onSelectTarget,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = "Participants (${participants.size})",
-            style = MaterialTheme.typography.titleMedium,
+            text = "Targets (${targets.size}) · Participants (${participants.size})",
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -256,35 +267,62 @@ private fun ActiveExcursionCodeScreen(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(participants, key = { it.participantId }) { participant ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+            items(targets, key = { it.targetId }) { target ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .clickable { onSelectTarget(target.targetId) },
+                    colors = if (target.isFocused) {
+                        CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        )
+                    } else {
+                        CardDefaults.cardColors()
+                    },
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = participant.displayName,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        if (participant.isHost) {
+                        Column {
+                            Text(
+                                text = target.displayName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = target.formattedSummary(waitingLabel = "Waiting for Position"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (target.isFocused) {
+                            Text(
+                                text = "Focused",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        } else if (target.isHost) {
                             Text(
                                 text = "Host",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.secondary,
                             )
                         }
                     }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(16.dp))
         FilledTonalButton(
             onClick = onLeaveClick,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp),
         ) {
             Text("Leave Excursion")
         }
