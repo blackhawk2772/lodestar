@@ -28,9 +28,23 @@ data class ErrorResponse(
     val error: String,
 )
 
+object DisplayNameValidator {
+    const val MAX_CODE_POINTS: Int = 32
+
+    fun normalizeOrNull(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val codePoints = trimmed.codePointCount(0, trimmed.length)
+        return if (codePoints <= MAX_CODE_POINTS) trimmed else null
+    }
+}
+
 object JoinCodeFormatter {
+    fun normalize(rawCode: String): String =
+        rawCode.trim().uppercase().replace("-", "").replace(" ", "")
+
     fun formatForDisplay(rawCode: String): String {
-        val clean = rawCode.trim().uppercase().replace("-", "")
+        val clean = normalize(rawCode)
         return if (clean.length == 6) {
             "${clean.substring(0, 3)}-${clean.substring(3, 6)}"
         } else {

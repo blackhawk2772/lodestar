@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -30,7 +31,7 @@ pub enum DomainError {
     InvalidDisplayName,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CreatedExcursion {
     pub excursion_id: Uuid,
     pub join_code: String,
@@ -39,25 +40,27 @@ pub struct CreatedExcursion {
     pub expires_at: DateTime<Utc>,
 }
 
-#[allow(dead_code)]
-struct ParticipantRecord {
-    id: Uuid,
-    display_name: String,
-    token_hash: [u8; 32],
-    is_paused: bool,
-    joined_at: DateTime<Utc>,
-    last_seen_at: DateTime<Utc>,
-    connected: bool,
+impl fmt::Debug for CreatedExcursion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatedExcursion")
+            .field("excursion_id", &self.excursion_id)
+            .field("join_code", &self.join_code)
+            .field("participant_id", &self.participant_id)
+            .field("session_token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
-#[allow(dead_code)]
+struct ParticipantRecord {
+    _display_name: String,
+    _token_hash: [u8; 32],
+}
+
 struct ExcursionRecord {
-    id: Uuid,
-    host_participant_id: Uuid,
-    join_code: String,
-    created_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-    participants: HashMap<Uuid, ParticipantRecord>,
+    _join_code: String,
+    _expires_at: DateTime<Utc>,
+    _participants: HashMap<Uuid, ParticipantRecord>,
 }
 
 #[derive(Default)]
@@ -107,25 +110,17 @@ impl ExcursionStore {
         let join_code = generate_unique_join_code(&store.join_code_index);
 
         let host = ParticipantRecord {
-            id: participant_id,
-            display_name: trimmed.to_string(),
-            token_hash,
-            is_paused: false,
-            joined_at: now,
-            last_seen_at: now,
-            connected: false,
+            _display_name: trimmed.to_string(),
+            _token_hash: token_hash,
         };
 
         let mut participants = HashMap::new();
         participants.insert(participant_id, host);
 
         let record = ExcursionRecord {
-            id: excursion_id,
-            host_participant_id: participant_id,
-            join_code: join_code.clone(),
-            created_at: now,
-            expires_at,
-            participants,
+            _join_code: join_code.clone(),
+            _expires_at: expires_at,
+            _participants: participants,
         };
 
         store

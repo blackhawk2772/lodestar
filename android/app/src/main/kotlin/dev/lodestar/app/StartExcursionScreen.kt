@@ -1,9 +1,5 @@
 package dev.lodestar.app
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,55 +18,39 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.lodestar.shared.ExcursionSession
-import dev.lodestar.shared.LodestarClient
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import dev.lodestar.shared.ActiveExcursion
 
 @Composable
-fun LodestarStartFlow(client: LodestarClient) {
-    var displayName by remember { mutableStateOf("") }
-    var activeSession by remember { mutableStateOf<ExcursionSession?>(null) }
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    val session = activeSession
-    if (session == null) {
+fun LodestarStartFlow(
+    uiState: StartExcursionUiState,
+    onDisplayNameChange: (String) -> Unit,
+    onStartClick: () -> Unit,
+    onCopyCode: (String) -> Unit,
+    onShareCode: (String) -> Unit,
+) {
+    val activeExcursion = uiState.activeExcursion
+    if (activeExcursion == null) {
         StartExcursionScreen(
-            displayName = displayName,
-            onDisplayNameChange = {
-                displayName = it
-                errorMessage = null
-            },
-            isLoading = isLoading,
-            errorMessage = errorMessage,
-            onStartClick = {
-                isLoading = true
-                errorMessage = null
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        client.createExcursion(displayName)
-                    }
-                    isLoading = false
-                    result
-                        .onSuccess { activeSession = it }
-                        .onFailure { errorMessage = it.message ?: "Failed to start Excursion" }
-                }
-            },
+            displayName = uiState.displayName,
+            onDisplayNameChange = onDisplayNameChange,
+            isLoading = uiState.isLoading,
+            canSubmit = uiState.canSubmit,
+            errorMessage = uiState.errorMessage,
+            onStartClick = onStartClick,
         )
     } else {
-        ActiveExcursionCodeScreen(session = session)
+        ActiveExcursionCodeScreen(
+            excursion = activeExcursion,
+            onCopyCode = onCopyCode,
+            onShareCode = onShareCode,
+        )
     }
 }
 
@@ -79,6 +59,7 @@ private fun StartExcursionScreen(
     displayName: String,
     onDisplayNameChange: (String) -> Unit,
     isLoading: Boolean,
+    canSubmit: Boolean,
     errorMessage: String?,
     onStartClick: () -> Unit,
 ) {
@@ -119,7 +100,7 @@ private fun StartExcursionScreen(
         Spacer(modifier = Modifier.height(16.dp))
         Button(
             onClick = onStartClick,
-            enabled = !isLoading && displayName.trim().isNotEmpty(),
+            enabled = canSubmit,
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (isLoading) {
@@ -132,9 +113,12 @@ private fun StartExcursionScreen(
 }
 
 @Composable
-private fun ActiveExcursionCodeScreen(session: ExcursionSession) {
-    val context = LocalContext.current
-    var copied by remember { mutableStateOf(false) }
+private fun ActiveExcursionCodeScreen(
+    excursion: ActiveExcursion,
+    onCopyCode: (String) -> Unit,
+    onShareCode: (String) -> Unit,
+) {
+    var copied by rememberSaveable(excursion.joinCode) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -162,7 +146,7 @@ private fun ActiveExcursionCodeScreen(session: ExcursionSession) {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = session.formattedJoinCode,
+                    text = excursion.formattedJoinCode,
                     style = MaterialTheme.typography.displayMedium,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -176,11 +160,7 @@ private fun ActiveExcursionCodeScreen(session: ExcursionSession) {
         ) {
             OutlinedButton(
                 onClick = {
-                    val clipboard =
-                        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(
-                        ClipData.newPlainText("Lodestar Join Code", session.formattedJoinCode),
-                    )
+                    onCopyCode(excursion.formattedJoinCode)
                     copied = true
                 },
                 modifier = Modifier.weight(1f),
@@ -188,16 +168,7 @@ private fun ActiveExcursionCodeScreen(session: ExcursionSession) {
                 Text(if (copied) "Copied" else "Copy Code")
             }
             Button(
-                onClick = {
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(
-                            Intent.EXTRA_TEXT,
-                            "Join my Lodestar Excursion with code: ${session.formattedJoinCode}",
-                        )
-                    }
-                    context.startActivity(Intent.createChooser(shareIntent, "Share Join Code"))
-                },
+                onClick = { onShareCode(excursion.formattedJoinCode) },
                 modifier = Modifier.weight(1f),
             ) {
                 Text("Share")

@@ -1,3 +1,5 @@
+use std::fmt;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -20,13 +22,25 @@ struct CreateExcursionRequest {
     display_name: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct CreateExcursionResponse {
     excursion_id: Uuid,
     join_code: String,
     participant_id: Uuid,
     session_token: String,
     expires_at: DateTime<Utc>,
+}
+
+impl fmt::Debug for CreateExcursionResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateExcursionResponse")
+            .field("excursion_id", &self.excursion_id)
+            .field("join_code", &self.join_code)
+            .field("participant_id", &self.participant_id)
+            .field("session_token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
