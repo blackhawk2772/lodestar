@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 interface ExcursionConnection {
+    fun send(event: ClientEvent): Boolean
     fun close()
 }
 
@@ -104,6 +105,12 @@ internal class OkHttpExcursionSocketFactory(
         )
 
         return object : ExcursionConnection {
+            override fun send(event: ClientEvent): Boolean {
+                if (closed.get()) return false
+                val payload = LodestarJson.encodeToString(ClientEvent.serializer(), event)
+                return ws.send(payload)
+            }
+
             override fun close() {
                 if (closed.compareAndSet(false, true)) {
                     ws.close(1000, "client leaving")

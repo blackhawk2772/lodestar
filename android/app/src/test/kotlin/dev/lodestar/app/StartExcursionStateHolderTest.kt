@@ -1,19 +1,25 @@
 package dev.lodestar.app
 
+import dev.lodestar.shared.ClientEvent
 import dev.lodestar.shared.ExcursionConnection
 import dev.lodestar.shared.ExcursionSocketFactory
 import dev.lodestar.shared.ExcursionSocketListener
+import dev.lodestar.shared.GeoPoint
 import dev.lodestar.shared.HttpResult
 import dev.lodestar.shared.LodestarClient
 import dev.lodestar.shared.LodestarError
 import dev.lodestar.shared.ParticipantView
+import dev.lodestar.shared.PositionView
 import dev.lodestar.shared.ServerEvent
+import dev.lodestar.shared.TargetKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -24,6 +30,7 @@ class StartExcursionStateHolderTest {
         var lastListener: ExcursionSocketListener? = null
         var closedCount: Int = 0
         var connectCount: Int = 0
+        val sentEvents: MutableList<ClientEvent> = mutableListOf()
 
         override fun connect(
             excursionId: String,
@@ -33,6 +40,11 @@ class StartExcursionStateHolderTest {
             connectCount += 1
             lastListener = listener
             return object : ExcursionConnection {
+                override fun send(event: ClientEvent): Boolean {
+                    sentEvents.add(event)
+                    return true
+                }
+
                 override fun close() {
                     closedCount += 1
                 }
@@ -273,5 +285,76 @@ class StartExcursionStateHolderTest {
 
         newListener.onFailure(LodestarError.NetworkError("live disconnect"))
         assertEquals("live disconnect", holder.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun streamsSelfPositionAndComputesTargetCompassVectorsAndFocusLock() = runTest {
+        val client = LodestarClient {
+            HttpResult(
+                statusCode = 201,
+                body = """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-1","expires_at":"2026-12-20T20:00:00Z"}""",
+            )
+        }
+        val sockets = FakeSocketFactory()
+        val holder = StartExcursionStateHolder(client = client, socketFactory = sockets, scope = this)
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        advanceUntilIdle()
+
+        val listener = sockets.lastListener!!
+        listener.onEvent(
+            ServerEvent.Snapshot(
+                excursionId = "exc-1",
+                selfParticipantId = "p-self",
+                participants = listOf(
+                    ParticipantView("p-self", "Alex", isHost = true),
+                    ParticipantView("p-peer", "Sam", isHost = false),
+                ),
+            ),
+        )
+
+        // Update self Position at (0, 0, alt=100m); verifies PositionUpdate sent over WS
+        holder.onSelfPositionChanged(
+            position = GeoPoint(0.0, 0.0, altMeters = 100.0),
+            accuracyMeters = 5.0,
+            headingDeg = 0.0,
+            recordedAt = "2026-12-19T20:00:00Z",
+        )
+        assertEquals(1, sockets.sentEvents.size)
+        val sent = assertIs<ClientEvent.PositionUpdate>(sockets.sentEvents.single())
+        assertEquals(0.0, sent.lat)
+        assertEquals(100.0, sent.altMeters)
+
+        // Receive peer Position due East at (0, 1, alt=145m)
+        listener.onEvent(
+            ServerEvent.PositionBroadcast(
+                position = PositionView(
+                    targetId = "p-peer",
+                    targetKind = TargetKind.PARTICIPANT,
+                    lat = 0.0,
+                    lng = 1.0,
+                    altMeters = 145.0,
+                    recordedAt = "2026-12-19T20:00:01Z",
+                    serverReceivedAt = "2026-12-19T20:00:01Z",
+                ),
+            ),
+        )
+
+        val target = holder.uiState.value.targets.single()
+        assertEquals("p-peer", target.targetId)
+        assertTrue(abs(90.0 - target.relativeBearingDeg!!) < 0.01)
+        assertTrue(abs(111_195.0 - target.distanceMeters!!) < 50.0)
+        assertEquals(45.0, target.elevationDeltaMeters)
+
+        // Rotating device heading to 90° East puts peer straight ahead (0° relative)
+        holder.onDeviceHeadingChanged(90.0)
+        assertTrue(abs(0.0 - holder.uiState.value.targets.single().relativeBearingDeg!!) < 0.01)
+
+        // Tap-to-focus locks Target, second tap unlocks
+        holder.onSelectTarget("p-peer")
+        assertEquals("p-peer", holder.uiState.value.focusedTarget?.targetId)
+        holder.onSelectTarget("p-peer")
+        assertNull(holder.uiState.value.focusedTarget)
     }
 }

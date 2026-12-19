@@ -175,7 +175,14 @@ async fn excursion_ws(
     };
 
     match state.store.connect_ws(excursion_id, token) {
-        Ok(handle) => ws.on_upgrade(move |socket| serve_ws(socket, handle)),
+        Ok(handle) => {
+            info!(
+                excursion_id = %excursion_id,
+                participant_id = %handle.participant_id(),
+                "websocket connected"
+            );
+            ws.on_upgrade(move |socket| serve_ws(socket, handle))
+        }
         Err(err) => domain_error_response(err),
     }
 }
@@ -185,6 +192,15 @@ async fn serve_ws(mut socket: WebSocket, mut handle: WsConnectionHandle) {
         tokio::select! {
             incoming = socket.recv() => {
                 match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(err_ev) = handle.handle_client_text(&text) {
+                            if let Ok(payload) = serde_json::to_string(&err_ev) {
+                                if socket.send(Message::Text(payload.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     Some(Ok(Message::Ping(payload))) => {
                         if socket.send(Message::Pong(payload)).await.is_err() {
                             break;
@@ -251,6 +267,10 @@ fn domain_error_response(err: DomainError) -> Response {
         DomainError::InvalidDisplayName => (
             StatusCode::BAD_REQUEST,
             "display_name must be between 1 and 32 characters",
+        ),
+        DomainError::InvalidPosition => (
+            StatusCode::BAD_REQUEST,
+            "position coordinates or metadata are out of bounds",
         ),
         DomainError::ExcursionNotFound => (StatusCode::NOT_FOUND, "excursion not found"),
         DomainError::ExcursionFull => (

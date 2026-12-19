@@ -1,5 +1,6 @@
 package dev.lodestar.shared
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -46,6 +47,55 @@ data class JoinExcursionResponse(
 }
 
 @Serializable
+enum class TargetKind {
+    @SerialName("participant")
+    PARTICIPANT,
+
+    @SerialName("tracker")
+    TRACKER,
+}
+
+@Serializable
+data class PositionView(
+    @SerialName("target_id") val targetId: String,
+    @SerialName("target_kind") val targetKind: TargetKind,
+    val lat: Double,
+    val lng: Double,
+    @SerialName("alt_m") val altMeters: Double? = null,
+    @SerialName("heading_deg") val headingDeg: Double? = null,
+    @SerialName("accuracy_m") val accuracyMeters: Double? = null,
+    @SerialName("recorded_at") val recordedAt: String,
+    @SerialName("server_received_at") val serverReceivedAt: String,
+) {
+    fun toGeoPoint(): GeoPoint = GeoPoint(latDeg = lat, lngDeg = lng, altMeters = altMeters)
+
+    override fun toString(): String =
+        "PositionView(targetId=$targetId, targetKind=$targetKind, lat=[REDACTED], lng=[REDACTED], serverReceivedAt=$serverReceivedAt)"
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("type")
+sealed interface ClientEvent {
+    val v: Int
+
+    @Serializable
+    @SerialName("position_update")
+    data class PositionUpdate(
+        @EncodeDefault override val v: Int = 1,
+        val lat: Double,
+        val lng: Double,
+        @SerialName("alt_m") val altMeters: Double? = null,
+        @SerialName("heading_deg") val headingDeg: Double? = null,
+        @SerialName("accuracy_m") val accuracyMeters: Double? = null,
+        @SerialName("recorded_at") val recordedAt: String,
+    ) : ClientEvent {
+        override fun toString(): String =
+            "PositionUpdate(v=$v, lat=[REDACTED], lng=[REDACTED], recordedAt=$recordedAt)"
+    }
+}
+
+@Serializable
 data class ParticipantView(
     @SerialName("participant_id") val participantId: String,
     @SerialName("display_name") val displayName: String,
@@ -65,6 +115,7 @@ sealed interface ServerEvent {
         @SerialName("excursion_id") val excursionId: String,
         @SerialName("self_participant_id") val selfParticipantId: String,
         val participants: List<ParticipantView>,
+        val positions: List<PositionView> = emptyList(),
     ) : ServerEvent
 
     @Serializable
@@ -72,6 +123,21 @@ sealed interface ServerEvent {
     data class ParticipantJoined(
         override val v: Int = 1,
         val participant: ParticipantView,
+    ) : ServerEvent
+
+    @Serializable
+    @SerialName("position_broadcast")
+    data class PositionBroadcast(
+        override val v: Int = 1,
+        val position: PositionView,
+    ) : ServerEvent
+
+    @Serializable
+    @SerialName("error")
+    data class Error(
+        override val v: Int = 1,
+        val code: String,
+        val message: String,
     ) : ServerEvent
 }
 
