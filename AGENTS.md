@@ -39,7 +39,13 @@ Instructions and context for AI agents working in this repository.
 
 ## Commands
 
-*TBD — Update this section as soon as `backend/` and `android/` are scaffolded (e.g., `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo audit`, `cargo deny check`, `./gradlew test`, `podman build`).*
+- **Backend (Rust)**:
+  - `cargo test --manifest-path backend/Cargo.toml`
+  - `cargo clippy --all-targets --manifest-path backend/Cargo.toml -- -D warnings`
+  - `cargo fmt --manifest-path backend/Cargo.toml -- --check`
+- **Android (rootless Podman builder — keeps host OS clean)**:
+  - Build image once: `podman build -f deploy/Containerfile.android-builder -t lodestar-android-builder .`
+  - Test & build APK: `podman run --rm --userns=keep-id -v "$PWD:/workspace:Z" -v lodestar-gradle-cache:/home/ubuntu/.gradle localhost/lodestar-android-builder:latest gradle :shared:test :app:assembleDebug --no-daemon`
 
 ## Conventions
 
