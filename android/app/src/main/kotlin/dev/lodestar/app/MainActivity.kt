@@ -39,15 +39,7 @@ class MainActivity : ComponentActivity() {
             val sensorController = remember(viewModel) {
                 ExcursionSensorController(
                     context = this@MainActivity,
-                    onHeadingDegrees = viewModel::onDeviceHeadingChanged,
-                    onPosition = { pos, acc, heading, recordedAt ->
-                        viewModel.onSelfPositionChanged(
-                            position = pos,
-                            accuracyMeters = acc,
-                            headingDeg = heading,
-                            recordedAt = recordedAt,
-                        )
-                    },
+                    onSensorEvent = viewModel::onSensorEvent,
                 )
             }
 

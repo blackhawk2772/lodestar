@@ -3,6 +3,7 @@ package dev.lodestar.app
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -10,23 +11,21 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.GeoPoint
+import dev.lodestar.shared.MagnetometerAccuracy
 import java.time.Instant
 
 /**
- * Isolates Android [SensorManager] rotation-vector heading and [LocationManager] GPS streaming
- * outside Jetpack Compose UI code.
+ * Isolates Android [SensorManager] rotation-vector heading, magnetometer accuracy,
+ * [GeomagneticField] declination, and [LocationManager] GPS streaming behind a single
+ * [DeviceSensorEvent] seam outside Jetpack Compose UI.
  */
 class ExcursionSensorController(
     private val context: Context,
-    private val onHeadingDegrees: (Double) -> Unit,
-    private val onPosition: (
-        position: GeoPoint,
-        accuracyMeters: Double?,
-        headingDeg: Double?,
-        recordedAtIso: String,
-    ) -> Unit,
+    private val onSensorEvent: (DeviceSensorEvent) -> Unit,
 ) {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -36,15 +35,33 @@ class ExcursionSensorController(
 
     private var sensorsRegistered = false
     private var locationRegistered = false
+    private var lastReportedAccuracy: MagnetometerAccuracy? = null
 
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
+            val mappedAccuracy = mapSensorAccuracy(event.accuracy)
+            if (mappedAccuracy != lastReportedAccuracy) {
+                lastReportedAccuracy = mappedAccuracy
+                onSensorEvent(DeviceSensorEvent.MagnetometerAccuracyChanged(mappedAccuracy))
+            }
+
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
             SensorManager.getOrientation(rotationMatrix, orientation)
-            onHeadingDegrees(Math.toDegrees(orientation[0].toDouble()))
+            onSensorEvent(
+                DeviceSensorEvent.MagneticHeading(
+                    magneticAzimuthDeg = Math.toDegrees(orientation[0].toDouble()),
+                    elapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                ),
+            )
         }
 
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            val mapped = mapSensorAccuracy(accuracy)
+            if (mapped != lastReportedAccuracy) {
+                lastReportedAccuracy = mapped
+                onSensorEvent(DeviceSensorEvent.MagnetometerAccuracyChanged(mapped))
+            }
+        }
     }
 
     private val locationListener = LocationListener { loc -> emitLocation(loc) }
@@ -61,6 +78,7 @@ class ExcursionSensorController(
 
     fun start(requestPermissionIfMissing: () -> Unit) {
         if (!sensorsRegistered) {
+            lastReportedAccuracy = null
             val rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             if (rotationSensor != null) {
                 sensorManager.registerListener(
@@ -90,6 +108,7 @@ class ExcursionSensorController(
         if (sensorsRegistered) {
             sensorManager.unregisterListener(sensorListener)
             sensorsRegistered = false
+            lastReportedAccuracy = null
         }
         if (locationRegistered) {
             runCatching { locationManager.removeUpdates(locationListener) }
@@ -132,15 +151,44 @@ class ExcursionSensorController(
     }
 
     private fun emitLocation(loc: Location) {
-        onPosition(
-            GeoPoint(
-                latDeg = loc.latitude,
-                lngDeg = loc.longitude,
-                altMeters = if (loc.hasAltitude()) loc.altitude else null,
+        val fieldTimeMs = if (loc.time > 0L) loc.time else System.currentTimeMillis()
+        val declination = GeomagneticField(
+            loc.latitude.toFloat(),
+            loc.longitude.toFloat(),
+            loc.altitude.toFloat(),
+            fieldTimeMs,
+        ).declination.toDouble()
+
+        val monotonicMs = if (loc.elapsedRealtimeNanos > 0L) {
+            loc.elapsedRealtimeNanos / 1_000_000L
+        } else {
+            SystemClock.elapsedRealtime()
+        }
+
+        onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = GeoPoint(
+                    latDeg = loc.latitude,
+                    lngDeg = loc.longitude,
+                    altMeters = if (loc.hasAltitude()) loc.altitude else null,
+                ),
+                accuracyMeters = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
+                courseDeg = if (loc.hasBearing()) loc.bearing.toDouble() else null,
+                speedMps = if (loc.hasSpeed()) loc.speed.toDouble() else null,
+                declinationDeg = declination,
+                recordedAtIso = Instant.ofEpochMilli(fieldTimeMs).toString(),
+                elapsedRealtimeMs = monotonicMs,
             ),
-            if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
-            if (loc.hasBearing()) loc.bearing.toDouble() else null,
-            Instant.ofEpochMilli(loc.time).toString(),
         )
+    }
+
+    companion object {
+        fun mapSensorAccuracy(androidAccuracy: Int): MagnetometerAccuracy = when (androidAccuracy) {
+            SensorManager.SENSOR_STATUS_UNRELIABLE -> MagnetometerAccuracy.UNRELIABLE
+            SensorManager.SENSOR_STATUS_ACCURACY_LOW -> MagnetometerAccuracy.LOW
+            SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> MagnetometerAccuracy.MEDIUM
+            SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> MagnetometerAccuracy.HIGH
+            else -> MagnetometerAccuracy.UNRELIABLE
+        }
     }
 }

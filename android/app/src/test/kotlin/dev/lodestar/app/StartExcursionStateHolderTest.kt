@@ -1,13 +1,18 @@
 package dev.lodestar.app
 
+import android.hardware.SensorManager
 import dev.lodestar.shared.ClientEvent
+import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.ExcursionConnection
 import dev.lodestar.shared.ExcursionSocketFactory
 import dev.lodestar.shared.ExcursionSocketListener
 import dev.lodestar.shared.GeoPoint
+import dev.lodestar.shared.HeadingSource
 import dev.lodestar.shared.HttpResult
+import dev.lodestar.shared.HybridHeadingController
 import dev.lodestar.shared.LodestarClient
 import dev.lodestar.shared.LodestarError
+import dev.lodestar.shared.MagnetometerAccuracy
 import dev.lodestar.shared.ParticipantView
 import dev.lodestar.shared.PositionView
 import dev.lodestar.shared.ServerEvent
@@ -296,7 +301,12 @@ class StartExcursionStateHolderTest {
             )
         }
         val sockets = FakeSocketFactory()
-        val holder = StartExcursionStateHolder(client = client, socketFactory = sockets, scope = this)
+        val holder = StartExcursionStateHolder(
+            client = client,
+            socketFactory = sockets,
+            scope = this,
+            headingController = HybridHeadingController(smoothingAlpha = 1.0),
+        )
 
         holder.onDisplayNameChange("Alex")
         holder.onStartExcursion()
@@ -315,11 +325,14 @@ class StartExcursionStateHolderTest {
         )
 
         // Update self Position at (0, 0, alt=100m); verifies PositionUpdate sent over WS
-        holder.onSelfPositionChanged(
-            position = GeoPoint(0.0, 0.0, altMeters = 100.0),
-            accuracyMeters = 5.0,
-            headingDeg = 0.0,
-            recordedAt = "2026-12-19T20:00:00Z",
+        holder.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = GeoPoint(0.0, 0.0, altMeters = 100.0),
+                accuracyMeters = 5.0,
+                courseDeg = 0.0,
+                recordedAtIso = "2026-12-19T20:00:00Z",
+                elapsedRealtimeMs = 1_000L,
+            ),
         )
         assertEquals(1, sockets.sentEvents.size)
         val sent = assertIs<ClientEvent.PositionUpdate>(sockets.sentEvents.single())
@@ -348,7 +361,7 @@ class StartExcursionStateHolderTest {
         assertEquals(45.0, target.elevationDeltaMeters)
 
         // Rotating device heading to 90° East puts peer straight ahead (0° relative)
-        holder.onDeviceHeadingChanged(90.0)
+        holder.onSensorEvent(DeviceSensorEvent.MagneticHeading(90.0, elapsedRealtimeMs = 2_000L))
         assertTrue(abs(0.0 - holder.uiState.value.targets.single().relativeBearingDeg!!) < 0.01)
 
         // Tap-to-focus locks Target, second tap unlocks
@@ -356,5 +369,84 @@ class StartExcursionStateHolderTest {
         assertEquals("p-peer", holder.uiState.value.focusedTarget?.targetId)
         holder.onSelectTarget("p-peer")
         assertNull(holder.uiState.value.focusedTarget)
+    }
+
+    @Test
+    fun surfacesCalibrationPromptHidesDuringGpsCourseAndResetsOnLeave() = runTest {
+        val client = LodestarClient {
+            HttpResult(
+                statusCode = 201,
+                body = """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-1","expires_at":"2026-12-20T20:00:00Z"}""",
+            )
+        }
+        val sockets = FakeSocketFactory()
+        val holder = StartExcursionStateHolder(client = client, socketFactory = sockets, scope = this)
+
+        assertFalse(holder.uiState.value.showCalibrationPrompt)
+        holder.onSensorEvent(DeviceSensorEvent.MagnetometerAccuracyChanged(MagnetometerAccuracy.LOW))
+        assertTrue(holder.uiState.value.showCalibrationPrompt)
+        holder.onSensorEvent(DeviceSensorEvent.MagnetometerAccuracyChanged(MagnetometerAccuracy.HIGH))
+        assertFalse(holder.uiState.value.showCalibrationPrompt)
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        advanceUntilIdle()
+
+        // Low accuracy while cycling fast (GPS_COURSE) suppresses calibration banner
+        holder.onSensorEvent(DeviceSensorEvent.MagnetometerAccuracyChanged(MagnetometerAccuracy.LOW))
+        var t = 1_000L
+        repeat(15) {
+            holder.onSensorEvent(DeviceSensorEvent.MagneticHeading(0.0, elapsedRealtimeMs = t))
+            holder.onSensorEvent(
+                DeviceSensorEvent.PositionFix(
+                    position = GeoPoint(37.7749, -122.4194),
+                    courseDeg = 90.0,
+                    speedMps = 6.0,
+                    declinationDeg = 13.0,
+                    recordedAtIso = "2026-12-19T20:00:00Z",
+                    elapsedRealtimeMs = t + 100L,
+                ),
+            )
+            t += 500L
+        }
+
+        assertEquals(HeadingSource.GPS_COURSE, holder.uiState.value.headingSource)
+        assertTrue(abs(90.0 - holder.uiState.value.deviceHeadingDeg) < 3.0)
+        assertFalse(holder.uiState.value.showCalibrationPrompt)
+
+        // Leaving Excursion resets heading, source, calibration, and selfPosition
+        holder.onLeaveExcursion()
+        assertEquals(0.0, holder.uiState.value.deviceHeadingDeg)
+        assertEquals(HeadingSource.MAGNETOMETER, holder.uiState.value.headingSource)
+        assertFalse(holder.uiState.value.needsCalibration)
+        assertNull(holder.uiState.value.selfPosition)
+    }
+
+    @Test
+    fun mapsAllAndroidSensorAccuracyConstants() {
+        assertEquals(
+            MagnetometerAccuracy.UNRELIABLE,
+            ExcursionSensorController.mapSensorAccuracy(SensorManager.SENSOR_STATUS_UNRELIABLE),
+        )
+        assertEquals(
+            MagnetometerAccuracy.LOW,
+            ExcursionSensorController.mapSensorAccuracy(SensorManager.SENSOR_STATUS_ACCURACY_LOW),
+        )
+        assertEquals(
+            MagnetometerAccuracy.MEDIUM,
+            ExcursionSensorController.mapSensorAccuracy(SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM),
+        )
+        assertEquals(
+            MagnetometerAccuracy.HIGH,
+            ExcursionSensorController.mapSensorAccuracy(SensorManager.SENSOR_STATUS_ACCURACY_HIGH),
+        )
+        assertEquals(
+            MagnetometerAccuracy.UNRELIABLE,
+            ExcursionSensorController.mapSensorAccuracy(SensorManager.SENSOR_STATUS_NO_CONTACT),
+        )
+        assertEquals(
+            MagnetometerAccuracy.UNRELIABLE,
+            ExcursionSensorController.mapSensorAccuracy(99),
+        )
     }
 }
