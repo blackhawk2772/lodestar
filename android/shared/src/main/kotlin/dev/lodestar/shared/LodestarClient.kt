@@ -1,11 +1,14 @@
 package dev.lodestar.shared
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URI
 
 enum class HttpMethod {
     GET,
@@ -28,42 +31,40 @@ fun interface HttpTransport {
     suspend fun execute(request: HttpRequest): HttpResult
 }
 
-class UrlConnectionTransport(
+internal class OkHttpTransport(
     private val baseUrl: String,
+    private val okHttpClient: OkHttpClient,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val connectTimeoutMs: Int = 10_000,
-    private val readTimeoutMs: Int = 10_000,
 ) : HttpTransport {
     override suspend fun execute(request: HttpRequest): HttpResult = withContext(ioDispatcher) {
         val normalizedBase = baseUrl.trimEnd('/')
         val normalizedPath = if (request.path.startsWith("/")) request.path else "/${request.path}"
-        val url = URI.create("$normalizedBase$normalizedPath").toURL()
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = request.method.name
-            connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
-            setRequestProperty("Accept", "application/json")
-            if (request.jsonBody != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            for ((key, value) in request.headers) {
-                setRequestProperty(key, value)
+        val builder = Request.Builder()
+            .url("$normalizedBase$normalizedPath")
+            .header("Accept", "application/json")
+
+        for ((key, value) in request.headers) {
+            builder.header(key, value)
+        }
+
+        when (request.method) {
+            HttpMethod.GET -> builder.get()
+            HttpMethod.POST -> {
+                val body = (request.jsonBody ?: "").toRequestBody(JSON_MEDIA_TYPE)
+                builder.post(body)
             }
         }
-        try {
-            if (request.jsonBody != null) {
-                connection.outputStream.use { out ->
-                    out.write(request.jsonBody.toByteArray(Charsets.UTF_8))
-                }
-            }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            HttpResult(statusCode = code, body = body)
-        } finally {
-            connection.disconnect()
+
+        okHttpClient.newCall(builder.build()).execute().use { response ->
+            HttpResult(
+                statusCode = response.code,
+                body = response.body?.string().orEmpty(),
+            )
         }
+    }
+
+    private companion object {
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
 
@@ -86,9 +87,15 @@ sealed interface LodestarError {
         override val message: String = "Display name must be between 1 and ${DisplayNameValidator.MAX_CODE_POINTS} characters",
     ) : LodestarError
 
+    data class InvalidJoinCode(
+        override val message: String = "Join code must be 6 valid characters",
+    ) : LodestarError
+
+    data class BadRequest(override val message: String) : LodestarError
     data class Unauthorized(override val message: String) : LodestarError
     data class Forbidden(override val message: String) : LodestarError
     data class NotFound(override val message: String) : LodestarError
+    data class ExcursionFull(override val message: String) : LodestarError
     data class RateLimited(override val message: String) : LodestarError
     data class ServerError(val statusCode: Int, override val message: String) : LodestarError
     data class NetworkError(override val message: String) : LodestarError
@@ -111,33 +118,28 @@ class LodestarClient(
             CreateExcursionRequest(displayName = normalized),
         )
 
-        val response = try {
-            transport.execute(
+        val httpResult = when (
+            val response = executeSafely(
                 HttpRequest(
                     method = HttpMethod.POST,
                     path = "/v1/excursions",
                     jsonBody = requestBody,
                 ),
             )
-        } catch (e: IOException) {
-            return LodestarOutcome.Failure(
-                LodestarError.NetworkError(e.message ?: "Network error"),
-            )
-        } catch (e: Exception) {
-            return LodestarOutcome.Failure(
-                LodestarError.NetworkError(e.message ?: "Request failed"),
-            )
+        ) {
+            is LodestarOutcome.Success -> response.value
+            is LodestarOutcome.Failure -> return response
         }
 
-        if (response.statusCode != 201) {
-            return LodestarOutcome.Failure(mapHttpError(response))
+        if (httpResult.statusCode != 201) {
+            return LodestarOutcome.Failure(mapHttpError(httpResult))
         }
 
         val created = try {
-            LodestarJson.decodeFromString(CreateExcursionResponse.serializer(), response.body)
+            LodestarJson.decodeFromString(CreateExcursionResponse.serializer(), httpResult.body)
         } catch (_: Exception) {
             return LodestarOutcome.Failure(
-                LodestarError.ServerError(response.statusCode, "Malformed server response"),
+                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
             )
         }
 
@@ -153,16 +155,79 @@ class LodestarClient(
         )
     }
 
+    suspend fun joinExcursion(
+        joinCode: String,
+        displayName: String,
+    ): LodestarOutcome<ActiveExcursion> {
+        val normalizedCode = JoinCodeFormatter.normalizeOrNull(joinCode)
+            ?: return LodestarOutcome.Failure(LodestarError.InvalidJoinCode())
+        val normalizedName = DisplayNameValidator.normalizeOrNull(displayName)
+            ?: return LodestarOutcome.Failure(LodestarError.InvalidDisplayName())
+
+        val requestBody = LodestarJson.encodeToString(
+            JoinExcursionRequest.serializer(),
+            JoinExcursionRequest(joinCode = normalizedCode, displayName = normalizedName),
+        )
+
+        val httpResult = when (
+            val response = executeSafely(
+                HttpRequest(
+                    method = HttpMethod.POST,
+                    path = "/v1/excursions/join",
+                    jsonBody = requestBody,
+                ),
+            )
+        ) {
+            is LodestarOutcome.Success -> response.value
+            is LodestarOutcome.Failure -> return response
+        }
+
+        if (httpResult.statusCode != 200) {
+            return LodestarOutcome.Failure(mapHttpError(httpResult))
+        }
+
+        val joined = try {
+            LodestarJson.decodeFromString(JoinExcursionResponse.serializer(), httpResult.body)
+        } catch (_: Exception) {
+            return LodestarOutcome.Failure(
+                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
+            )
+        }
+
+        return LodestarOutcome.Success(
+            ActiveExcursion(
+                excursionId = joined.excursionId,
+                joinCode = normalizedCode,
+                formattedJoinCode = JoinCodeFormatter.formatForDisplay(normalizedCode),
+                participantId = joined.participantId,
+                sessionToken = joined.sessionToken,
+                expiresAt = joined.expiresAt,
+            ),
+        )
+    }
+
+    private suspend fun executeSafely(request: HttpRequest): LodestarOutcome<HttpResult> =
+        try {
+            LodestarOutcome.Success(transport.execute(request))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            LodestarOutcome.Failure(LodestarError.NetworkError(e.message ?: "Network error"))
+        } catch (e: Exception) {
+            LodestarOutcome.Failure(LodestarError.NetworkError(e.message ?: "Request failed"))
+        }
+
     private fun mapHttpError(response: HttpResult): LodestarError {
         val message = runCatching {
             LodestarJson.decodeFromString(ErrorResponse.serializer(), response.body).error
         }.getOrElse { "Unexpected server error (${response.statusCode})" }
 
         return when (response.statusCode) {
-            400 -> LodestarError.InvalidDisplayName(message)
+            400 -> LodestarError.BadRequest(message)
             401 -> LodestarError.Unauthorized(message)
             403 -> LodestarError.Forbidden(message)
             404 -> LodestarError.NotFound(message)
+            409 -> LodestarError.ExcursionFull(message)
             429 -> LodestarError.RateLimited(message)
             else -> LodestarError.ServerError(response.statusCode, message)
         }

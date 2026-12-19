@@ -1,7 +1,9 @@
 use std::fmt;
+use std::net::SocketAddr;
 
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{ConnectInfo, Extension, Path, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -10,7 +12,18 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 use uuid::Uuid;
 
-use crate::domain::{DomainError, ExcursionStore};
+use crate::domain::{DomainError, ExcursionStore, RateLimitKey, WsConnectionHandle};
+
+#[derive(Debug, Clone, Default)]
+pub struct HttpConfig {
+    pub trust_proxy_headers: bool,
+}
+
+#[derive(Clone)]
+struct AppState {
+    store: ExcursionStore,
+    config: HttpConfig,
+}
 
 #[derive(Debug, Serialize)]
 struct HealthResponse {
@@ -43,16 +56,48 @@ impl fmt::Debug for CreateExcursionResponse {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct JoinExcursionRequest {
+    join_code: String,
+    display_name: String,
+}
+
+#[derive(Serialize)]
+struct JoinExcursionResponse {
+    excursion_id: Uuid,
+    participant_id: Uuid,
+    session_token: String,
+    expires_at: DateTime<Utc>,
+}
+
+impl fmt::Debug for JoinExcursionResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JoinExcursionResponse")
+            .field("excursion_id", &self.excursion_id)
+            .field("participant_id", &self.participant_id)
+            .field("session_token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct ErrorResponse {
     error: &'static str,
 }
 
 pub fn build_router(store: ExcursionStore) -> Router {
+    build_router_with_config(store, HttpConfig::default())
+}
+
+pub fn build_router_with_config(store: ExcursionStore, config: HttpConfig) -> Router {
+    let state = AppState { store, config };
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/excursions", post(create_excursion))
-        .with_state(store)
+        .route("/v1/excursions/join", post(join_excursion))
+        .route("/v1/excursions/{id}/ws", get(excursion_ws))
+        .with_state(state)
 }
 
 async fn healthz() -> Json<HealthResponse> {
@@ -60,10 +105,10 @@ async fn healthz() -> Json<HealthResponse> {
 }
 
 async fn create_excursion(
-    State(store): State<ExcursionStore>,
+    State(state): State<AppState>,
     Json(payload): Json<CreateExcursionRequest>,
 ) -> Response {
-    match store.create_excursion(&payload.display_name) {
+    match state.store.create_excursion(&payload.display_name) {
         Ok(created) => {
             info!(excursion_id = %created.excursion_id, "excursion created");
             (
@@ -78,12 +123,145 @@ async fn create_excursion(
             )
                 .into_response()
         }
-        Err(DomainError::InvalidDisplayName) => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "display_name must be between 1 and 32 characters",
-            }),
-        )
-            .into_response(),
+        Err(err) => domain_error_response(err),
     }
+}
+
+async fn join_excursion(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    Json(payload): Json<JoinExcursionRequest>,
+) -> Response {
+    let client_key = extract_client_key(
+        &state.store,
+        &headers,
+        connect_info.map(|Extension(ci)| ci),
+        state.config.trust_proxy_headers,
+    );
+    match state
+        .store
+        .join_excursion(&payload.join_code, &payload.display_name, client_key)
+    {
+        Ok(joined) => {
+            info!(
+                excursion_id = %joined.excursion_id,
+                participant_id = %joined.participant_id,
+                "participant joined excursion"
+            );
+            (
+                StatusCode::OK,
+                Json(JoinExcursionResponse {
+                    excursion_id: joined.excursion_id,
+                    participant_id: joined.participant_id,
+                    session_token: joined.session_token,
+                    expires_at: joined.expires_at,
+                }),
+            )
+                .into_response()
+        }
+        Err(err) => domain_error_response(err),
+    }
+}
+
+async fn excursion_ws(
+    State(state): State<AppState>,
+    Path(excursion_id): Path<Uuid>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return domain_error_response(DomainError::Unauthorized);
+    };
+
+    match state.store.connect_ws(excursion_id, token) {
+        Ok(handle) => ws.on_upgrade(move |socket| serve_ws(socket, handle)),
+        Err(err) => domain_error_response(err),
+    }
+}
+
+async fn serve_ws(mut socket: WebSocket, mut handle: WsConnectionHandle) {
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+            event = handle.next_event() => {
+                match event {
+                    Some(ev) => {
+                        if let Ok(text) = serde_json::to_string(&ev) {
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get("authorization")?.to_str().ok()?;
+    let token = value.strip_prefix("Bearer ")?.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+fn extract_client_key(
+    store: &ExcursionStore,
+    headers: &HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    trust_proxy_headers: bool,
+) -> RateLimitKey {
+    if trust_proxy_headers {
+        for header in ["fly-client-ip", "cf-connecting-ip", "x-forwarded-for"] {
+            if let Some(val) = headers.get(header).and_then(|v| v.to_str().ok()) {
+                if let Some(first) = val
+                    .split(',')
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return store.rate_limit_key(first);
+                }
+            }
+        }
+    }
+    let peer = connect_info
+        .map(|ConnectInfo(addr)| addr.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    store.rate_limit_key(&peer)
+}
+
+fn domain_error_response(err: DomainError) -> Response {
+    let (status, message) = match err {
+        DomainError::InvalidDisplayName => (
+            StatusCode::BAD_REQUEST,
+            "display_name must be between 1 and 32 characters",
+        ),
+        DomainError::ExcursionNotFound => (StatusCode::NOT_FOUND, "excursion not found"),
+        DomainError::ExcursionFull => (
+            StatusCode::CONFLICT,
+            "excursion has reached the 30-participant limit",
+        ),
+        DomainError::RateLimited => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed join attempts; please try again shortly",
+        ),
+        DomainError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+    };
+    (status, Json(ErrorResponse { error: message })).into_response()
 }
