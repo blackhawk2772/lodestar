@@ -12,15 +12,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.compose.viewModel
-import dev.lodestar.shared.LodestarClient
-import dev.lodestar.shared.UrlConnectionTransport
+import dev.lodestar.shared.LodestarNetwork
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val factory = StartExcursionViewModel.Factory {
-            LodestarClient(UrlConnectionTransport(BuildConfig.BACKEND_BASE_URL))
-        }
+        val factory = StartExcursionViewModel.Factory(
+            networkFactory = { LodestarNetwork(BuildConfig.BACKEND_BASE_URL) },
+        )
         setContent {
             val viewModel: StartExcursionViewModel = viewModel(factory = factory)
             val uiState by viewModel.uiState.collectAsState()
@@ -28,8 +27,11 @@ class MainActivity : ComponentActivity() {
                 Surface {
                     LodestarStartFlow(
                         uiState = uiState,
+                        onSelectMode = viewModel::onSelectMode,
                         onDisplayNameChange = viewModel::onDisplayNameChange,
-                        onStartClick = viewModel::onStartExcursion,
+                        onJoinCodeChange = viewModel::onJoinCodeChange,
+                        onSubmitClick = viewModel::onSubmit,
+                        onLeaveClick = viewModel::onLeaveExcursion,
                         onCopyCode = ::copyJoinCode,
                         onShareCode = ::shareJoinCode,
                     )

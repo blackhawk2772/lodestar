@@ -1,11 +1,14 @@
 package dev.lodestar.shared
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LodestarClientTest {
@@ -48,6 +51,73 @@ class LodestarClientTest {
     }
 
     @Test
+    fun joinExcursionNormalizesCodeAndMapsFullOrNotFoundErrors() = runTest {
+        var capturedRequest: HttpRequest? = null
+        val client = LodestarClient { request ->
+            capturedRequest = request
+            HttpResult(
+                statusCode = 200,
+                body = """
+                    {
+                      "excursion_id": "11111111-2222-4333-8444-555555555555",
+                      "participant_id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+                      "session_token": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                      "expires_at": "2026-12-20T20:00:00Z"
+                    }
+                """.trimIndent(),
+            )
+        }
+
+        val outcome = client.joinExcursion("k7m-9px", "  Sam ")
+        val success = assertIs<LodestarOutcome.Success<ActiveExcursion>>(outcome)
+        assertEquals("/v1/excursions/join", capturedRequest?.path)
+        assertEquals("""{"join_code":"K7M9PX","display_name":"Sam"}""", capturedRequest?.jsonBody)
+        assertEquals("K7M-9PX", success.value.formattedJoinCode)
+
+        val invalidCode = client.joinExcursion("BAD", "Sam")
+        assertIs<LodestarError.InvalidJoinCode>(assertIs<LodestarOutcome.Failure>(invalidCode).error)
+
+        val full = LodestarClient {
+            HttpResult(409, """{"error":"excursion has reached the 30-participant limit"}""")
+        }.joinExcursion("K7M-9PX", "Sam")
+        assertIs<LodestarError.ExcursionFull>(assertIs<LodestarOutcome.Failure>(full).error)
+    }
+
+    @Test
+    fun serverEventDecodesSnapshotAndParticipantJoinedGoldenFrames() {
+        val snapshotJson = """
+            {
+              "v": 1,
+              "type": "snapshot",
+              "excursion_id": "11111111-2222-4333-8444-555555555555",
+              "self_participant_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              "participants": [
+                {"participant_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "display_name": "Alex", "is_host": true}
+              ]
+            }
+        """.trimIndent()
+        val snapshot = assertIs<ServerEvent.Snapshot>(
+            LodestarJson.decodeFromString(ServerEvent.serializer(), snapshotJson),
+        )
+        assertEquals(1, snapshot.v)
+        assertEquals(1, snapshot.participants.size)
+        assertTrue(snapshot.participants[0].isHost)
+
+        val joinedJson = """
+            {
+              "v": 1,
+              "type": "participant_joined",
+              "participant": {"participant_id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", "display_name": "Sam", "is_host": false}
+            }
+        """.trimIndent()
+        val joined = assertIs<ServerEvent.ParticipantJoined>(
+            LodestarJson.decodeFromString(ServerEvent.serializer(), joinedJson),
+        )
+        assertEquals("Sam", joined.participant.displayName)
+        assertFalse(joined.participant.isHost)
+    }
+
+    @Test
     fun protocolModelsRoundTripThroughJson() {
         val req = CreateExcursionRequest(displayName = "Alex")
         val encodedReq = LodestarJson.encodeToString(CreateExcursionRequest.serializer(), req)
@@ -62,6 +132,17 @@ class LodestarClientTest {
         )
         val encodedResp = LodestarJson.encodeToString(CreateExcursionResponse.serializer(), resp)
         assertEquals(resp, LodestarJson.decodeFromString(CreateExcursionResponse.serializer(), encodedResp))
+        assertFalse(resp.toString().contains(resp.sessionToken))
+        assertTrue(resp.toString().contains("[REDACTED]"))
+
+        val joinResp = JoinExcursionResponse(
+            excursionId = "11111111-2222-4333-8444-555555555555",
+            participantId = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+            sessionToken = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            expiresAt = "2026-12-20T20:00:00Z",
+        )
+        assertFalse(joinResp.toString().contains(joinResp.sessionToken))
+        assertTrue(joinResp.toString().contains("[REDACTED]"))
     }
 
     @Test
@@ -75,12 +156,10 @@ class LodestarClientTest {
             )
         }
 
-        // 32 ASCII chars and 32 surrogate-pair emojis (64 UTF-16 code units, 32 Unicode code points)
         assertIs<LodestarOutcome.Success<ActiveExcursion>>(client.createExcursion("a".repeat(32)))
         assertIs<LodestarOutcome.Success<ActiveExcursion>>(client.createExcursion("🚴".repeat(32)))
         assertEquals(2, calls)
 
-        // Blank, 33 ASCII, and 33 emojis rejected locally without hitting transport
         assertIs<LodestarError.InvalidDisplayName>(
             assertIs<LodestarOutcome.Failure>(client.createExcursion("")).error,
         )
@@ -101,7 +180,7 @@ class LodestarClientTest {
         val badRequest = LodestarClient {
             HttpResult(400, """{"error":"display_name must be between 1 and 32 characters"}""")
         }.createExcursion("Alex")
-        val err400 = assertIs<LodestarError.InvalidDisplayName>(assertIs<LodestarOutcome.Failure>(badRequest).error)
+        val err400 = assertIs<LodestarError.BadRequest>(assertIs<LodestarOutcome.Failure>(badRequest).error)
         assertEquals("display_name must be between 1 and 32 characters", err400.message)
 
         val notFound = LodestarClient {
@@ -140,5 +219,22 @@ class LodestarClientTest {
         assertEquals("K7M-9PX", JoinCodeFormatter.formatForDisplay("k7m 9px"))
         assertEquals("ABC", JoinCodeFormatter.formatForDisplay("abc"))
         assertEquals("K7M9PX", JoinCodeFormatter.normalize(" k7m-9px "))
+        assertEquals("110100", JoinCodeFormatter.normalizeOrNull("iLo-10O"))
+        assertNull(JoinCodeFormatter.normalizeOrNull("UUUUUU"))
+        assertNull(JoinCodeFormatter.normalizeOrNull("SHORT"))
+    }
+
+    @Test
+    fun rethrowsCancellationExceptionFromTransport() = runTest {
+        val client = LodestarClient {
+            throw CancellationException("caller cancelled")
+        }
+
+        assertFailsWith<CancellationException> {
+            client.createExcursion("Alex")
+        }
+        assertFailsWith<CancellationException> {
+            client.joinExcursion("K7M-9PX", "Sam")
+        }
     }
 }

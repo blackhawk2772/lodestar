@@ -6,10 +6,11 @@ import java.net.InetSocketAddress
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-class UrlConnectionTransportTest {
+class OkHttpTransportTest {
     @Test
     fun executesPostWithHeadersAndReadsSuccessAndErrorStreams() = runTest {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val okHttpClient = LodestarNetwork.defaultOkHttpClient()
         try {
             var seenAuth: String? = null
             var seenBody: String? = null
@@ -28,7 +29,7 @@ class UrlConnectionTransportTest {
             server.start()
 
             val baseUrl = "http://127.0.0.1:${server.address.port}/"
-            val transport = UrlConnectionTransport(baseUrl)
+            val transport = OkHttpTransport(baseUrl, okHttpClient)
 
             val ok = transport.execute(
                 HttpRequest(
@@ -53,6 +54,9 @@ class UrlConnectionTransportTest {
             assertEquals(400, err.statusCode)
             assertEquals("""{"error":"boom"}""", err.body)
         } finally {
+            okHttpClient.dispatcher.cancelAll()
+            okHttpClient.connectionPool.evictAll()
+            okHttpClient.dispatcher.executorService.shutdown()
             server.stop(0)
         }
     }

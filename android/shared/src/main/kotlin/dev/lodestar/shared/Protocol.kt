@@ -1,8 +1,10 @@
 package dev.lodestar.shared
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonClassDiscriminator
 
 val LodestarJson: Json = Json {
     ignoreUnknownKeys = true
@@ -21,7 +23,57 @@ data class CreateExcursionResponse(
     @SerialName("participant_id") val participantId: String,
     @SerialName("session_token") val sessionToken: String,
     @SerialName("expires_at") val expiresAt: String,
+) {
+    override fun toString(): String =
+        "CreateExcursionResponse(excursionId=$excursionId, joinCode=$joinCode, participantId=$participantId, sessionToken=[REDACTED], expiresAt=$expiresAt)"
+}
+
+@Serializable
+data class JoinExcursionRequest(
+    @SerialName("join_code") val joinCode: String,
+    @SerialName("display_name") val displayName: String,
 )
+
+@Serializable
+data class JoinExcursionResponse(
+    @SerialName("excursion_id") val excursionId: String,
+    @SerialName("participant_id") val participantId: String,
+    @SerialName("session_token") val sessionToken: String,
+    @SerialName("expires_at") val expiresAt: String,
+) {
+    override fun toString(): String =
+        "JoinExcursionResponse(excursionId=$excursionId, participantId=$participantId, sessionToken=[REDACTED], expiresAt=$expiresAt)"
+}
+
+@Serializable
+data class ParticipantView(
+    @SerialName("participant_id") val participantId: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("is_host") val isHost: Boolean,
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@JsonClassDiscriminator("type")
+sealed interface ServerEvent {
+    val v: Int
+
+    @Serializable
+    @SerialName("snapshot")
+    data class Snapshot(
+        override val v: Int = 1,
+        @SerialName("excursion_id") val excursionId: String,
+        @SerialName("self_participant_id") val selfParticipantId: String,
+        val participants: List<ParticipantView>,
+    ) : ServerEvent
+
+    @Serializable
+    @SerialName("participant_joined")
+    data class ParticipantJoined(
+        override val v: Int = 1,
+        val participant: ParticipantView,
+    ) : ServerEvent
+}
 
 @Serializable
 data class ErrorResponse(
@@ -40,8 +92,25 @@ object DisplayNameValidator {
 }
 
 object JoinCodeFormatter {
+    private const val CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
     fun normalize(rawCode: String): String =
         rawCode.trim().uppercase().replace("-", "").replace(" ", "")
+
+    fun normalizeOrNull(rawCode: String): String? {
+        val out = StringBuilder(6)
+        for (ch in rawCode) {
+            if (ch == '-' || ch.isWhitespace()) continue
+            val mapped = when (val upper = ch.uppercaseChar()) {
+                'I', 'L' -> '1'
+                'O' -> '0'
+                else -> upper
+            }
+            if (mapped !in CROCKFORD_ALPHABET) return null
+            out.append(mapped)
+        }
+        return if (out.length == 6) out.toString() else null
+    }
 
     fun formatForDisplay(rawCode: String): String {
         val clean = normalize(rawCode)

@@ -30,6 +30,7 @@ skills-lock.json
 
 # Android / Gradle
 .gradle/
+.kotlin/
 **/build/
 local.properties
 *.iml
