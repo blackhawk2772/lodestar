@@ -15,6 +15,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.GeoPoint
+import dev.lodestar.shared.GpsRequestProfile
 import dev.lodestar.shared.MagnetometerAccuracy
 import java.time.Instant
 
@@ -36,6 +37,7 @@ class ExcursionSensorController(
     private var sensorsRegistered = false
     private var locationRegistered = false
     private var lastReportedAccuracy: MagnetometerAccuracy? = null
+    private var activeProfile: GpsRequestProfile? = null
 
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -66,17 +68,7 @@ class ExcursionSensorController(
 
     private val locationListener = LocationListener { loc -> emitLocation(loc) }
 
-    fun hasLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
-
-    fun start(requestPermissionIfMissing: () -> Unit) {
+    fun start(profile: GpsRequestProfile? = null) {
         if (!sensorsRegistered) {
             lastReportedAccuracy = null
             val rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -90,16 +82,29 @@ class ExcursionSensorController(
             }
         }
 
-        if (!hasLocationPermission()) {
-            requestPermissionIfMissing()
+        if (!hasLocationPermission(context)) {
             return
         }
 
+        if (locationRegistered) {
+            if (profile != null) {
+                updateLocationProfile(profile)
+            }
+            return
+        }
+
+        if (profile != null) {
+            activeProfile = profile
+        }
         startLocationUpdates()
     }
 
-    fun onLocationPermissionResult() {
-        if (sensorsRegistered && hasLocationPermission() && !locationRegistered) {
+    fun updateLocationProfile(profile: GpsRequestProfile) {
+        if (activeProfile == profile) return
+        activeProfile = profile
+        if (locationRegistered && hasLocationPermission(context)) {
+            runCatching { locationManager.removeUpdates(locationListener) }
+            locationRegistered = false
             startLocationUpdates()
         }
     }
@@ -127,11 +132,15 @@ class ExcursionSensorController(
             emitLocation(lastKnown)
         }
 
+        val minIntervalMs = activeProfile?.minIntervalMs ?: 4_000L
+        // Keep OS-level minDistance at 0f so stationary fixes still arrive for the
+        // 30s heartbeat and moving->stationary cadence transitions; AdaptiveGpsCadence
+        // enforces the >=3m displacement filter in software.
         val registeredGps = runCatching {
             locationManager.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER,
-                3_000L,
-                3f,
+                minIntervalMs,
+                0f,
                 locationListener,
             )
             true
@@ -141,8 +150,8 @@ class ExcursionSensorController(
             runCatching {
                 locationManager.requestLocationUpdates(
                     LocationManager.NETWORK_PROVIDER,
-                    5_000L,
-                    5f,
+                    minIntervalMs.coerceAtLeast(5_000L),
+                    0f,
                     locationListener,
                 )
             }
@@ -183,6 +192,16 @@ class ExcursionSensorController(
     }
 
     companion object {
+        fun hasLocationPermission(context: Context): Boolean =
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+
         fun mapSensorAccuracy(androidAccuracy: Int): MagnetometerAccuracy = when (androidAccuracy) {
             SensorManager.SENSOR_STATUS_UNRELIABLE -> MagnetometerAccuracy.UNRELIABLE
             SensorManager.SENSOR_STATUS_ACCURACY_LOW -> MagnetometerAccuracy.LOW

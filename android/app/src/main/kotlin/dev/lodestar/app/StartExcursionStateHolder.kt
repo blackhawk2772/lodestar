@@ -1,26 +1,27 @@
 package dev.lodestar.app
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
 import dev.lodestar.shared.ActiveExcursion
+import dev.lodestar.shared.AdaptiveGpsCadence
+import dev.lodestar.shared.CadenceDeviceState
 import dev.lodestar.shared.ClientEvent
+import dev.lodestar.shared.ConnectionPhase
 import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.DisplayNameValidator
-import dev.lodestar.shared.ExcursionConnection
 import dev.lodestar.shared.ExcursionSocketFactory
-import dev.lodestar.shared.ExcursionSocketListener
 import dev.lodestar.shared.GeoPoint
 import dev.lodestar.shared.Geospatial
+import dev.lodestar.shared.GpsRequestProfile
 import dev.lodestar.shared.HeadingSource
 import dev.lodestar.shared.HybridHeadingController
 import dev.lodestar.shared.JoinCodeFormatter
 import dev.lodestar.shared.LodestarClient
 import dev.lodestar.shared.LodestarError
-import dev.lodestar.shared.LodestarNetwork
 import dev.lodestar.shared.LodestarOutcome
 import dev.lodestar.shared.ParticipantView
+import dev.lodestar.shared.PositionStaleness
 import dev.lodestar.shared.PositionView
+import dev.lodestar.shared.ReconnectingExcursionSocket
+import dev.lodestar.shared.ReconnectingSocketListener
 import dev.lodestar.shared.ServerEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,11 +44,14 @@ data class CompassTarget(
     val distanceMeters: Double?,
     val elevationDeltaMeters: Double?,
     val isFocused: Boolean,
+    val isStale: Boolean = false,
+    val stalenessLabel: String? = null,
 ) {
     fun formattedSummary(waitingLabel: String): String {
         val dist = distanceMeters?.let(Geospatial::formatDistance) ?: return waitingLabel
         val elev = elevationDeltaMeters?.let { " · ${Geospatial.formatElevationDelta(it)}" }.orEmpty()
-        return "$dist$elev"
+        val stale = stalenessLabel?.let { " · $it" }.orEmpty()
+        return "$dist$elev$stale"
     }
 }
 
@@ -58,6 +62,8 @@ data class StartExcursionUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val activeExcursion: ActiveExcursion? = null,
+    val connectionPhase: ConnectionPhase = ConnectionPhase.CONNECTING,
+    val isPaused: Boolean = false,
     val participants: List<ParticipantView> = emptyList(),
     val selfPosition: GeoPoint? = null,
     val deviceHeadingDeg: Double = 0.0,
@@ -65,6 +71,8 @@ data class StartExcursionUiState(
     val needsCalibration: Boolean = false,
     val positions: Map<String, PositionView> = emptyMap(),
     val focusedTargetId: String? = null,
+    val nowEpochMs: Long = System.currentTimeMillis(),
+    val gpsRequestProfile: GpsRequestProfile = AdaptiveGpsCadence.DEFAULT_PROFILE,
 ) {
     val canSubmit: Boolean
         get() {
@@ -88,6 +96,9 @@ data class StartExcursionUiState(
                     } else {
                         null
                     }
+                    val staleness = pos?.let {
+                        PositionStaleness.evaluate(it.serverReceivedAt, nowEpochMs)
+                    }
                     CompassTarget(
                         targetId = participant.participantId,
                         displayName = participant.displayName,
@@ -98,6 +109,8 @@ data class StartExcursionUiState(
                         distanceMeters = vector?.distanceMeters,
                         elevationDeltaMeters = vector?.elevationDeltaMeters,
                         isFocused = participant.participantId == focusedTargetId,
+                        isStale = staleness?.isStale ?: false,
+                        stalenessLabel = staleness?.label,
                     )
                 }
         }
@@ -114,11 +127,25 @@ class StartExcursionStateHolder(
     private val socketFactory: ExcursionSocketFactory,
     private val scope: CoroutineScope,
     private val headingController: HybridHeadingController = HybridHeadingController(),
+    private val cadence: AdaptiveGpsCadence = AdaptiveGpsCadence(),
+    private val nowEpochMsProvider: () -> Long = System::currentTimeMillis,
 ) {
-    private val _uiState = MutableStateFlow(StartExcursionUiState())
+    private var cadenceState = CadenceDeviceState(
+        isMoving = true,
+        isBackgrounded = false,
+        isLowBattery = false,
+    )
+
+    private val _uiState = MutableStateFlow(
+        StartExcursionUiState(
+            nowEpochMs = nowEpochMsProvider(),
+            gpsRequestProfile = cadence.currentProfile(cadenceState),
+        ),
+    )
     val uiState: StateFlow<StartExcursionUiState> = _uiState.asStateFlow()
 
-    private var activeConnection: ExcursionConnection? = null
+    @Volatile
+    private var activeConnection: ReconnectingExcursionSocket? = null
     private var activeConnectionCancelled: AtomicBoolean? = null
 
     fun onSelectMode(mode: EntryMode) {
@@ -163,20 +190,31 @@ class StartExcursionStateHolder(
     }
 
     fun onLeaveExcursion() {
-        closeActiveConnection()
-        headingController.reset()
+        resetActiveExcursion(nextExcursion = null, errorMessage = null)
+    }
+
+    fun onTogglePause() {
+        _uiState.update { it.copy(isPaused = !it.isPaused) }
+    }
+
+    fun onNetworkAvailable() {
+        activeConnection?.onNetworkAvailable()
+    }
+
+    fun onClockTick() {
+        _uiState.update { it.copy(nowEpochMs = nowEpochMsProvider()) }
+    }
+
+    fun onDevicePowerOrAppState(
+        isBackgrounded: Boolean? = null,
+        isLowBattery: Boolean? = null,
+    ) {
+        cadenceState = cadenceState.copy(
+            isBackgrounded = isBackgrounded ?: cadenceState.isBackgrounded,
+            isLowBattery = isLowBattery ?: cadenceState.isLowBattery,
+        )
         _uiState.update {
-            it.copy(
-                activeExcursion = null,
-                participants = emptyList(),
-                selfPosition = null,
-                deviceHeadingDeg = 0.0,
-                headingSource = HeadingSource.MAGNETOMETER,
-                needsCalibration = false,
-                positions = emptyMap(),
-                focusedTargetId = null,
-                errorMessage = null,
-            )
+            it.copy(gpsRequestProfile = cadence.currentProfile(cadenceState))
         }
     }
 
@@ -194,25 +232,37 @@ class StartExcursionStateHolder(
                 it.copy(needsCalibration = fused.needsCalibration)
             }
             is DeviceSensorEvent.PositionFix -> {
+                if (event.speedMps != null) {
+                    cadenceState = cadenceState.copy(
+                        isMoving = AdaptiveGpsCadence.isMovingSpeed(event.speedMps),
+                    )
+                }
+                val profile = cadence.currentProfile(cadenceState)
                 _uiState.update {
                     it.copy(
                         selfPosition = event.position,
                         deviceHeadingDeg = fused.headingDeg,
                         headingSource = fused.source,
                         needsCalibration = fused.needsCalibration,
+                        gpsRequestProfile = profile,
+                        nowEpochMs = nowEpochMsProvider(),
                         errorMessage = null,
                     )
                 }
-                activeConnection?.send(
-                    ClientEvent.PositionUpdate(
-                        lat = event.position.latDeg,
-                        lng = event.position.lngDeg,
-                        altMeters = event.position.altMeters,
-                        headingDeg = event.courseDeg,
-                        accuracyMeters = event.accuracyMeters,
-                        recordedAt = event.recordedAtIso,
-                    ),
-                )
+                if (!_uiState.value.isPaused &&
+                    cadence.shouldPublish(event.position, event.elapsedRealtimeMs, cadenceState)
+                ) {
+                    activeConnection?.send(
+                        ClientEvent.PositionUpdate(
+                            lat = event.position.latDeg,
+                            lng = event.position.lngDeg,
+                            altMeters = event.position.altMeters,
+                            headingDeg = event.courseDeg,
+                            accuracyMeters = event.accuracyMeters,
+                            recordedAt = event.recordedAtIso,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -228,27 +278,37 @@ class StartExcursionStateHolder(
         closeActiveConnection()
     }
 
+    private fun resetActiveExcursion(
+        nextExcursion: ActiveExcursion?,
+        errorMessage: String?,
+    ) {
+        closeActiveConnection()
+        headingController.reset()
+        cadence.reset()
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                activeExcursion = nextExcursion,
+                connectionPhase = ConnectionPhase.CONNECTING,
+                isPaused = false,
+                participants = emptyList(),
+                selfPosition = null,
+                deviceHeadingDeg = 0.0,
+                headingSource = HeadingSource.MAGNETOMETER,
+                needsCalibration = false,
+                positions = emptyMap(),
+                focusedTargetId = null,
+                nowEpochMs = nowEpochMsProvider(),
+                errorMessage = errorMessage,
+            )
+        }
+    }
+
     private fun handleExcursionOutcome(outcome: LodestarOutcome<ActiveExcursion>) {
         when (outcome) {
             is LodestarOutcome.Success -> {
                 val excursion = outcome.value
-                // Cleanly close any previous active Excursion connection and reset sensor fusion
-                closeActiveConnection()
-                headingController.reset()
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = null,
-                        activeExcursion = excursion,
-                        participants = emptyList(),
-                        selfPosition = null,
-                        deviceHeadingDeg = 0.0,
-                        headingSource = HeadingSource.MAGNETOMETER,
-                        needsCalibration = false,
-                        positions = emptyMap(),
-                        focusedTargetId = null,
-                    )
-                }
+                resetActiveExcursion(nextExcursion = excursion, errorMessage = null)
                 connectWebSocket(excursion)
             }
             is LodestarOutcome.Failure -> _uiState.update {
@@ -263,10 +323,12 @@ class StartExcursionStateHolder(
     private fun connectWebSocket(excursion: ActiveExcursion) {
         val cancelled = AtomicBoolean(false)
         activeConnectionCancelled = cancelled
-        activeConnection = socketFactory.connect(
+        val reconnecting = ReconnectingExcursionSocket(
             excursionId = excursion.excursionId,
             sessionToken = excursion.sessionToken,
-            listener = object : ExcursionSocketListener {
+            socketFactory = socketFactory,
+            scope = scope,
+            listener = object : ReconnectingSocketListener {
                 private fun isCurrent(state: StartExcursionUiState): Boolean =
                     !cancelled.get() &&
                         state.activeExcursion?.excursionId == excursion.excursionId &&
@@ -274,12 +336,14 @@ class StartExcursionStateHolder(
 
                 override fun onEvent(event: ServerEvent) {
                     if (cancelled.get()) return
+                    val nowMs = nowEpochMsProvider()
                     when (event) {
                         is ServerEvent.Snapshot -> _uiState.update { state ->
                             if (!isCurrent(state)) return@update state
                             state.copy(
                                 participants = event.participants,
                                 positions = event.positions.associateBy { it.targetId },
+                                nowEpochMs = nowMs,
                                 errorMessage = null,
                             )
                         }
@@ -295,6 +359,7 @@ class StartExcursionStateHolder(
                             if (!isCurrent(state)) return@update state
                             state.copy(
                                 positions = state.positions + (event.position.targetId to event.position),
+                                nowEpochMs = nowMs,
                                 errorMessage = null,
                             )
                         }
@@ -305,19 +370,30 @@ class StartExcursionStateHolder(
                     }
                 }
 
-                override fun onClosed(reason: String?) {
-                    // Graceful close; handled explicitly by reconnect logic in Ticket 05
-                }
-
-                override fun onFailure(error: LodestarError) {
+                override fun onPhaseChanged(phase: ConnectionPhase) {
                     if (cancelled.get()) return
                     _uiState.update { state ->
                         if (!isCurrent(state)) return@update state
-                        state.copy(errorMessage = error.message)
+                        state.copy(connectionPhase = phase)
+                    }
+                }
+
+                override fun onTerminalError(error: LodestarError) {
+                    if (cancelled.get()) return
+                    val message = when (error) {
+                        is LodestarError.NotFound -> EXCURSION_ENDED_MESSAGE
+                        else -> error.message
+                    }
+                    scope.launch {
+                        if (!cancelled.get()) {
+                            resetActiveExcursion(nextExcursion = null, errorMessage = message)
+                        }
                     }
                 }
             },
         )
+        activeConnection = reconnecting
+        reconnecting.start()
     }
 
     private fun closeActiveConnection() {
@@ -326,41 +402,8 @@ class StartExcursionStateHolder(
         activeConnection?.close()
         activeConnection = null
     }
-}
 
-class StartExcursionViewModel(
-    private val network: LodestarNetwork,
-) : ViewModel() {
-    private val holder = StartExcursionStateHolder(
-        client = network.client,
-        socketFactory = network.socketFactory,
-        scope = viewModelScope,
-    )
-    val uiState: StateFlow<StartExcursionUiState> = holder.uiState
-
-    fun onSelectMode(mode: EntryMode) = holder.onSelectMode(mode)
-    fun onDisplayNameChange(value: String) = holder.onDisplayNameChange(value)
-    fun onJoinCodeChange(value: String) = holder.onJoinCodeChange(value)
-    fun onSubmit() = holder.onSubmit()
-    fun onLeaveExcursion() = holder.onLeaveExcursion()
-    fun onSensorEvent(event: DeviceSensorEvent) = holder.onSensorEvent(event)
-    fun onSelectTarget(targetId: String?) = holder.onSelectTarget(targetId)
-
-    override fun onCleared() {
-        holder.dispose()
-        network.close()
-        super.onCleared()
-    }
-
-    class Factory(
-        private val networkFactory: () -> LodestarNetwork,
-    ) : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            require(modelClass.isAssignableFrom(StartExcursionViewModel::class.java)) {
-                "Unknown ViewModel class: ${modelClass.name}"
-            }
-            return StartExcursionViewModel(networkFactory()) as T
-        }
+    companion object {
+        const val EXCURSION_ENDED_MESSAGE: String = "Excursion ended — start or rejoin"
     }
 }

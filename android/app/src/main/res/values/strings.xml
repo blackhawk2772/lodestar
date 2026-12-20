@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="compass_calibration_hint">Compass accuracy low — move phone in a figure-8 to calibrate</string>
+    <string name="connection_reconnecting_banner">Reconnecting to Excursion…</string>
+    <string name="notification_channel_name">Active Excursion</string>
+    <string name="notification_channel_description">Keeps live compass sharing active while the screen is locked</string>
+    <string name="notification_title">Lodestar Excursion Active</string>
+    <string name="notification_status_active">Code %1$s · %2$d Participants</string>
+    <string name="notification_status_reconnecting">Code %1$s · Reconnecting…</string>
+    <string name="notification_status_paused">Code %1$s · Sharing paused</string>
+    <string name="notification_action_open">Open</string>
+    <string name="notification_action_pause">Pause</string>
+    <string name="notification_action_resume">Resume</string>
+    <string name="notification_action_leave">Leave</string>
 </resources>

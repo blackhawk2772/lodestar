@@ -5,61 +5,48 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.lifecycle.viewmodel.compose.viewModel
-import dev.lodestar.shared.LodestarNetwork
+import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
-    private var activeSensorController: ExcursionSensorController? = null
-
-    private val locationPermissionLauncher =
+    private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            activeSensorController?.onLocationPermissionResult()
+            if (ExcursionSensorController.hasLocationPermission(this) &&
+                ExcursionRuntime.stateHolder.uiState.value.activeExcursion != null
+            ) {
+                ExcursionService.start(this)
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val factory = StartExcursionViewModel.Factory(
-            networkFactory = { LodestarNetwork(BuildConfig.BACKEND_BASE_URL) },
-        )
+        val stateHolder = ExcursionRuntime.stateHolder
         setContent {
-            val viewModel: StartExcursionViewModel = viewModel(factory = factory)
-            val uiState by viewModel.uiState.collectAsState()
+            val uiState by stateHolder.uiState.collectAsState()
             val isActive = uiState.activeExcursion != null
 
-            val sensorController = remember(viewModel) {
-                ExcursionSensorController(
-                    context = this@MainActivity,
-                    onSensorEvent = viewModel::onSensorEvent,
-                )
-            }
-
-            DisposableEffect(isActive, sensorController) {
+            LaunchedEffect(isActive) {
                 if (isActive) {
-                    activeSensorController = sensorController
-                    sensorController.start {
-                        locationPermissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                            ),
-                        )
+                    val hasLoc = ExcursionSensorController.hasLocationPermission(this@MainActivity)
+                    if (hasLoc) {
+                        ExcursionService.start(this@MainActivity)
                     }
-                }
-                onDispose {
-                    sensorController.stop()
-                    if (activeSensorController === sensorController) {
-                        activeSensorController = null
+                    val missingPerms = missingExcursionPermissions()
+                    if (missingPerms.isNotEmpty()) {
+                        permissionLauncher.launch(missingPerms.toTypedArray())
                     }
+                } else {
+                    ExcursionService.stop(this@MainActivity)
                 }
             }
 
@@ -67,17 +54,42 @@ class MainActivity : ComponentActivity() {
                 Surface {
                     LodestarStartFlow(
                         uiState = uiState,
-                        onSelectMode = viewModel::onSelectMode,
-                        onDisplayNameChange = viewModel::onDisplayNameChange,
-                        onJoinCodeChange = viewModel::onJoinCodeChange,
-                        onSubmitClick = viewModel::onSubmit,
-                        onLeaveClick = viewModel::onLeaveExcursion,
-                        onSelectTarget = viewModel::onSelectTarget,
+                        onSelectMode = stateHolder::onSelectMode,
+                        onDisplayNameChange = stateHolder::onDisplayNameChange,
+                        onJoinCodeChange = stateHolder::onJoinCodeChange,
+                        onSubmitClick = stateHolder::onSubmit,
+                        onLeaveClick = stateHolder::onLeaveExcursion,
+                        onSelectTarget = stateHolder::onSelectTarget,
                         onCopyCode = ::copyJoinCode,
                         onShareCode = ::shareJoinCode,
                     )
                 }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ExcursionRuntime.stateHolder.onDevicePowerOrAppState(isBackgrounded = false)
+    }
+
+    override fun onStop() {
+        ExcursionRuntime.stateHolder.onDevicePowerOrAppState(isBackgrounded = true)
+        super.onStop()
+    }
+
+    private fun missingExcursionPermissions(): List<String> = buildList {
+        if (!ExcursionSensorController.hasLocationPermission(this@MainActivity)) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this@MainActivity,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

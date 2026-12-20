@@ -18,6 +18,7 @@ const DEFAULT_EXCURSION_TTL_HOURS: i64 = 24;
 const FAILED_JOIN_WINDOW_SECS: i64 = 60;
 const MAX_FAILED_JOINS_PER_WINDOW: usize = 5;
 const POSITION_TTL_SECS: i64 = 3_600;
+const DISCONNECT_GRACE_SECS: i64 = 45 * 60;
 const WS_POSITION_WINDOW_SECS: i64 = 10;
 const MAX_POSITION_UPDATES_PER_WINDOW: usize = 10;
 const BROADCAST_CAPACITY: usize = 128;
@@ -363,6 +364,13 @@ impl WsConnectionHandle {
     }
 }
 
+impl Drop for WsConnectionHandle {
+    fn drop(&mut self) {
+        self.store
+            .disconnect_ws(self.excursion_id, self.participant_id);
+    }
+}
+
 fn should_skip_self_event(event: &ServerEvent, self_id: Uuid) -> bool {
     matches!(
         event,
@@ -378,7 +386,24 @@ struct ParticipantRecord {
     display_name: String,
     token_hash: [u8; 32],
     joined_at: Timestamp,
+    active_connections: usize,
+    disconnected_at: Option<Timestamp>,
     position_update_timestamps: Vec<Timestamp>,
+}
+
+impl ParticipantRecord {
+    fn is_grace_expired(&self, now: Timestamp) -> bool {
+        if self.active_connections > 0 {
+            return false;
+        }
+        let Some(disconnected_at) = self.disconnected_at else {
+            return false;
+        };
+        let cutoff = now
+            .checked_sub(SignedDuration::from_secs(DISCONNECT_GRACE_SECS))
+            .expect("valid disconnect grace cutoff");
+        disconnected_at <= cutoff
+    }
 }
 
 struct ExcursionRecord {
@@ -464,6 +489,8 @@ impl ExcursionStore {
             display_name: trimmed.to_string(),
             token_hash,
             joined_at: now,
+            active_connections: 0,
+            disconnected_at: None,
             position_update_timestamps: Vec::new(),
         };
 
@@ -536,6 +563,8 @@ impl ExcursionStore {
             .get_mut(&excursion_id)
             .expect("excursion checked above");
 
+        prune_expired_participants(excursion, now);
+
         if excursion.participants.len() >= MAX_PARTICIPANTS {
             return Err(DomainError::ExcursionFull);
         }
@@ -548,6 +577,8 @@ impl ExcursionStore {
             display_name: trimmed.to_string(),
             token_hash,
             joined_at: now,
+            active_connections: 0,
+            disconnected_at: None,
             position_update_timestamps: Vec::new(),
         };
         excursion.participants.insert(participant_id, participant);
@@ -577,22 +608,26 @@ impl ExcursionStore {
         let provided_hash: [u8; 32] = Sha256::digest(session_token.as_bytes()).into();
         let now = self.clock.now();
 
-        let store = self.inner.read().expect("excursion store lock poisoned");
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
         let excursion = store
             .excursions
-            .get(&excursion_id)
+            .get_mut(&excursion_id)
             .ok_or(DomainError::ExcursionNotFound)?;
 
         if now >= excursion.expires_at {
             return Err(DomainError::ExcursionNotFound);
         }
 
+        prune_expired_participants(excursion, now);
+
         let self_participant = excursion
             .participants
-            .values()
+            .values_mut()
             .find(|p| constant_time_eq(&p.token_hash, &provided_hash))
             .ok_or(DomainError::Unauthorized)?;
 
+        self_participant.active_connections += 1;
+        self_participant.disconnected_at = None;
         let self_participant_id = self_participant.id;
         let rx = excursion.tx.subscribe();
         let snapshot = snapshot_for_excursion(excursion, self_participant_id, now);
@@ -604,6 +639,23 @@ impl ExcursionStore {
             initial_snapshot: Some(snapshot),
             rx,
         })
+    }
+
+    fn disconnect_ws(&self, excursion_id: Uuid, participant_id: Uuid) {
+        let now = self.clock.now();
+        let Ok(mut store) = self.inner.write() else {
+            return;
+        };
+        let Some(excursion) = store.excursions.get_mut(&excursion_id) else {
+            return;
+        };
+        let Some(participant) = excursion.participants.get_mut(&participant_id) else {
+            return;
+        };
+        participant.active_connections = participant.active_connections.saturating_sub(1);
+        if participant.active_connections == 0 {
+            participant.disconnected_at = Some(now);
+        }
     }
 
     fn check_ws_frame_rate(
@@ -695,12 +747,26 @@ impl ExcursionStore {
     }
 }
 
+fn prune_expired_participants(excursion: &mut ExcursionRecord, now: Timestamp) {
+    excursion
+        .participants
+        .retain(|_, p| !p.is_grace_expired(now));
+    excursion.positions.retain(|target_id, pos| {
+        pos.target_kind != TargetKind::Participant
+            || excursion.participants.contains_key(target_id)
+    });
+}
+
 fn snapshot_for_excursion(
     excursion: &ExcursionRecord,
     self_participant_id: Uuid,
     now: Timestamp,
 ) -> ServerEvent {
-    let mut sorted: Vec<&ParticipantRecord> = excursion.participants.values().collect();
+    let mut sorted: Vec<&ParticipantRecord> = excursion
+        .participants
+        .values()
+        .filter(|p| !p.is_grace_expired(now))
+        .collect();
     sorted.sort_by_key(|p| p.joined_at);
 
     let participants = sorted
@@ -718,7 +784,14 @@ fn snapshot_for_excursion(
     let mut positions: Vec<PositionView> = excursion
         .positions
         .values()
-        .filter(|pos| pos.server_received_at > position_cutoff)
+        .filter(|pos| {
+            pos.server_received_at > position_cutoff
+                && (pos.target_kind != TargetKind::Participant
+                    || excursion
+                        .participants
+                        .get(&pos.target_id)
+                        .is_some_and(|p| !p.is_grace_expired(now)))
+        })
         .cloned()
         .collect();
     positions.sort_by_key(|p| p.target_id);
