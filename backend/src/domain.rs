@@ -632,11 +632,7 @@ impl ExcursionStore {
             return Err(DomainError::ExcursionNotFound);
         };
 
-        let is_expired = match store.excursions.get(&excursion_id) {
-            Some(excursion) => now >= excursion.expires_at,
-            None => true,
-        };
-        if is_expired {
+        if evict_if_empty_or_expired(&mut store, excursion_id, now) {
             record_failed_join(&mut store.failed_joins, client_key, now);
             return Err(DomainError::ExcursionNotFound);
         }
@@ -645,15 +641,6 @@ impl ExcursionStore {
             .excursions
             .get_mut(&excursion_id)
             .expect("excursion checked above");
-
-        reconcile_expired_participants(excursion, now);
-        if excursion.participants.is_empty() {
-            let code = excursion.join_code.clone();
-            store.excursions.remove(&excursion_id);
-            store.join_code_index.remove(&code);
-            record_failed_join(&mut store.failed_joins, client_key, now);
-            return Err(DomainError::ExcursionNotFound);
-        }
 
         if excursion.participants.len() >= MAX_PARTICIPANTS {
             return Err(DomainError::ExcursionFull);
@@ -700,22 +687,14 @@ impl ExcursionStore {
         let now = self.clock.now();
 
         let mut store = self.inner.write().expect("excursion store lock poisoned");
+        if evict_if_empty_or_expired(&mut store, excursion_id, now) {
+            return Err(DomainError::ExcursionNotFound);
+        }
+
         let excursion = store
             .excursions
             .get_mut(&excursion_id)
-            .ok_or(DomainError::ExcursionNotFound)?;
-
-        if now >= excursion.expires_at {
-            return Err(DomainError::ExcursionNotFound);
-        }
-
-        reconcile_expired_participants(excursion, now);
-        if excursion.participants.is_empty() {
-            let code = excursion.join_code.clone();
-            store.excursions.remove(&excursion_id);
-            store.join_code_index.remove(&code);
-            return Err(DomainError::ExcursionNotFound);
-        }
+            .expect("excursion checked above");
 
         let self_participant = excursion
             .participants
@@ -771,6 +750,8 @@ impl ExcursionStore {
             return Err(DomainError::ExcursionNotFound);
         }
 
+        reconcile_expired_participants(excursion, now);
+
         let participant = excursion
             .participants
             .get_mut(&participant_id)
@@ -819,6 +800,8 @@ impl ExcursionStore {
         if now >= excursion.expires_at {
             return Err(DomainError::ExcursionNotFound);
         }
+
+        reconcile_expired_participants(excursion, now);
 
         let participant = excursion
             .participants
@@ -940,10 +923,9 @@ impl ExcursionStore {
         let join_code = {
             let (excursion, _) =
                 authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, true)?;
-            let _ = excursion.tx.send(ServerEvent::ExcursionEnded {
-                v: 1,
-                excursion_id,
-            });
+            let _ = excursion
+                .tx
+                .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
             excursion.join_code.clone()
         };
 
@@ -1004,10 +986,9 @@ impl ExcursionStore {
         let mut excursions_to_remove: Vec<(Uuid, String)> = Vec::new();
         for (&excursion_id, excursion) in store.excursions.iter_mut() {
             if now >= excursion.expires_at {
-                let _ = excursion.tx.send(ServerEvent::ExcursionEnded {
-                    v: 1,
-                    excursion_id,
-                });
+                let _ = excursion
+                    .tx
+                    .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
                 excursions_to_remove.push((excursion_id, excursion.join_code.clone()));
                 summary.expired_excursions += 1;
                 continue;
@@ -1076,6 +1057,29 @@ impl ExcursionStore {
     }
 }
 
+fn evict_if_empty_or_expired(store: &mut StoreInner, excursion_id: Uuid, now: Timestamp) -> bool {
+    let should_evict = match store.excursions.get_mut(&excursion_id) {
+        None => return true,
+        Some(excursion) => {
+            if now >= excursion.expires_at {
+                let _ = excursion
+                    .tx
+                    .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
+                true
+            } else {
+                reconcile_expired_participants(excursion, now);
+                excursion.participants.is_empty()
+            }
+        }
+    };
+    if should_evict {
+        if let Some(removed) = store.excursions.remove(&excursion_id) {
+            store.join_code_index.remove(&removed.join_code);
+        }
+    }
+    should_evict
+}
+
 fn authorize_excursion_mut<'a>(
     store: &'a mut StoreInner,
     excursion_id: Uuid,
@@ -1083,22 +1087,7 @@ fn authorize_excursion_mut<'a>(
     now: Timestamp,
     require_host: bool,
 ) -> Result<(&'a mut ExcursionRecord, Uuid), DomainError> {
-    let is_empty_or_expired = {
-        let excursion = store
-            .excursions
-            .get_mut(&excursion_id)
-            .ok_or(DomainError::ExcursionNotFound)?;
-        if now >= excursion.expires_at {
-            true
-        } else {
-            reconcile_expired_participants(excursion, now);
-            excursion.participants.is_empty()
-        }
-    };
-    if is_empty_or_expired {
-        if let Some(removed) = store.excursions.remove(&excursion_id) {
-            store.join_code_index.remove(&removed.join_code);
-        }
+    if evict_if_empty_or_expired(store, excursion_id, now) {
         return Err(DomainError::ExcursionNotFound);
     }
 
@@ -1158,8 +1147,7 @@ fn reconcile_expired_participants(excursion: &mut ExcursionRecord, now: Timestam
         });
     }
     excursion.positions.retain(|target_id, pos| {
-        pos.target_kind != TargetKind::Participant
-            || excursion.participants.contains_key(target_id)
+        pos.target_kind != TargetKind::Participant || excursion.participants.contains_key(target_id)
     });
     if !excursion.participants.is_empty()
         && !excursion

@@ -24,6 +24,7 @@ import dev.lodestar.shared.ReconnectingExcursionSocket
 import dev.lodestar.shared.ReconnectingSocketListener
 import dev.lodestar.shared.ServerEvent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -155,7 +156,7 @@ class StartExcursionStateHolder(
     private var activeConnection: ReconnectingExcursionSocket? = null
     private var activeConnectionCancelled: AtomicBoolean? = null
     private val pauseSyncPending = AtomicBoolean(false)
-    private var hostActionInFlight: Boolean = false
+    private var hostActionJob: Job? = null
 
     fun onSelectMode(mode: EntryMode) {
         _uiState.update { it.copy(mode = mode, errorMessage = null) }
@@ -208,99 +209,66 @@ class StartExcursionStateHolder(
         }
     }
 
-    fun onRotateJoinCode() {
-        val excursion = _uiState.value.activeExcursion ?: return
-        if (hostActionInFlight) return
-        hostActionInFlight = true
-        scope.launch {
-            try {
-                when (val outcome = client.rotateJoinCode(excursion.excursionId, excursion.sessionToken)) {
-                    is LodestarOutcome.Success -> {
-                        val newCode = outcome.value
-                        _uiState.update { state ->
-                            val current = state.activeExcursion
-                            if (current == null || current.excursionId != excursion.excursionId) {
-                                return@update state
-                            }
-                            state.copy(
-                                activeExcursion = current.copy(
-                                    joinCode = newCode,
-                                    formattedJoinCode = JoinCodeFormatter.formatForDisplay(newCode),
-                                ),
-                                errorMessage = null,
-                            )
-                        }
-                    }
-                    is LodestarOutcome.Failure -> _uiState.update { state ->
-                        if (state.activeExcursion?.excursionId != excursion.excursionId) {
-                            state
-                        } else {
-                            state.copy(errorMessage = outcome.error.message)
-                        }
-                    }
+    fun onRotateJoinCode() = launchHostAction(
+        request = { excursion -> client.rotateJoinCode(excursion.excursionId, excursion.sessionToken) },
+        onSuccess = { excursion, newCode ->
+            _uiState.update { state ->
+                val current = state.activeExcursion
+                if (current == null || current.excursionId != excursion.excursionId) {
+                    return@update state
                 }
-            } finally {
-                hostActionInFlight = false
+                state.copy(
+                    activeExcursion = current.copy(
+                        joinCode = newCode,
+                        formattedJoinCode = JoinCodeFormatter.formatForDisplay(newCode),
+                    ),
+                    errorMessage = null,
+                )
             }
-        }
-    }
+        },
+    )
 
-    fun onExtendExcursion() {
-        val excursion = _uiState.value.activeExcursion ?: return
-        if (hostActionInFlight) return
-        hostActionInFlight = true
-        scope.launch {
-            try {
-                when (val outcome = client.extendExcursion(excursion.excursionId, excursion.sessionToken)) {
-                    is LodestarOutcome.Success -> {
-                        val newExpiry = outcome.value
-                        _uiState.update { state ->
-                            val current = state.activeExcursion
-                            if (current == null || current.excursionId != excursion.excursionId) {
-                                return@update state
-                            }
-                            state.copy(
-                                activeExcursion = current.copy(expiresAt = newExpiry),
-                                errorMessage = null,
-                            )
-                        }
-                    }
-                    is LodestarOutcome.Failure -> _uiState.update { state ->
-                        if (state.activeExcursion?.excursionId != excursion.excursionId) {
-                            state
-                        } else {
-                            state.copy(errorMessage = outcome.error.message)
-                        }
-                    }
+    fun onExtendExcursion() = launchHostAction(
+        request = { excursion -> client.extendExcursion(excursion.excursionId, excursion.sessionToken) },
+        onSuccess = { excursion, newExpiry ->
+            _uiState.update { state ->
+                val current = state.activeExcursion
+                if (current == null || current.excursionId != excursion.excursionId) {
+                    return@update state
                 }
-            } finally {
-                hostActionInFlight = false
+                state.copy(
+                    activeExcursion = current.copy(expiresAt = newExpiry),
+                    errorMessage = null,
+                )
             }
-        }
-    }
+        },
+    )
 
-    fun onEndExcursion() {
+    fun onEndExcursion() = launchHostAction(
+        request = { excursion -> client.endExcursion(excursion.excursionId, excursion.sessionToken) },
+        onSuccess = { excursion, _ ->
+            if (_uiState.value.activeExcursion?.excursionId == excursion.excursionId) {
+                resetActiveExcursion(nextExcursion = null, errorMessage = null)
+            }
+        },
+    )
+
+    private fun <T> launchHostAction(
+        request: suspend (ActiveExcursion) -> LodestarOutcome<T>,
+        onSuccess: (ActiveExcursion, T) -> Unit,
+    ) {
         val excursion = _uiState.value.activeExcursion ?: return
-        if (hostActionInFlight) return
-        hostActionInFlight = true
-        scope.launch {
-            try {
-                when (val outcome = client.endExcursion(excursion.excursionId, excursion.sessionToken)) {
-                    is LodestarOutcome.Success -> {
-                        if (_uiState.value.activeExcursion?.excursionId == excursion.excursionId) {
-                            resetActiveExcursion(nextExcursion = null, errorMessage = null)
-                        }
-                    }
-                    is LodestarOutcome.Failure -> _uiState.update { state ->
-                        if (state.activeExcursion?.excursionId != excursion.excursionId) {
-                            state
-                        } else {
-                            state.copy(errorMessage = outcome.error.message)
-                        }
+        if (hostActionJob?.isActive == true) return
+        hostActionJob = scope.launch {
+            when (val outcome = request(excursion)) {
+                is LodestarOutcome.Success -> onSuccess(excursion, outcome.value)
+                is LodestarOutcome.Failure -> _uiState.update { state ->
+                    if (state.activeExcursion?.excursionId != excursion.excursionId) {
+                        state
+                    } else {
+                        state.copy(errorMessage = outcome.error.message)
                     }
                 }
-            } finally {
-                hostActionInFlight = false
             }
         }
     }
@@ -413,7 +381,8 @@ class StartExcursionStateHolder(
     ) {
         closeActiveConnection()
         pauseSyncPending.set(false)
-        hostActionInFlight = false
+        hostActionJob?.cancel()
+        hostActionJob = null
         headingController.reset()
         cadence.reset()
         _uiState.update {
@@ -470,17 +439,13 @@ class StartExcursionStateHolder(
                     val nowMs = nowEpochMsProvider()
                     when (event) {
                         is ServerEvent.Snapshot -> {
-                            var desiredPausedForResync: Boolean? = null
+                            var needsResync = false
                             _uiState.update { state ->
                                 if (!isCurrent(state)) {
-                                    desiredPausedForResync = null
+                                    needsResync = false
                                     return@update state
                                 }
-                                desiredPausedForResync = if (pauseSyncPending.get() || state.isPaused) {
-                                    state.isPaused
-                                } else {
-                                    null
-                                }
+                                needsResync = pauseSyncPending.get() || state.isPaused
                                 state.copy(
                                     participants = event.participants,
                                     positions = if (state.isPaused) {
@@ -492,10 +457,17 @@ class StartExcursionStateHolder(
                                     errorMessage = null,
                                 )
                             }
-                            desiredPausedForResync?.let { paused ->
-                                val sent = activeConnection?.send(ClientEvent.SetPaused(paused = paused)) == true
-                                if (sent) {
-                                    pauseSyncPending.set(false)
+                            if (needsResync) {
+                                scope.launch {
+                                    if (cancelled.get()) return@launch
+                                    val latestState = _uiState.value
+                                    if (!isCurrent(latestState)) return@launch
+                                    val sent = activeConnection?.send(
+                                        ClientEvent.SetPaused(paused = latestState.isPaused),
+                                    ) == true
+                                    if (sent) {
+                                        pauseSyncPending.set(false)
+                                    }
                                 }
                             }
                         }
@@ -556,6 +528,9 @@ class StartExcursionStateHolder(
 
                 override fun onPhaseChanged(phase: ConnectionPhase) {
                     if (cancelled.get()) return
+                    if (phase == ConnectionPhase.RECONNECTING) {
+                        pauseSyncPending.set(true)
+                    }
                     _uiState.update { state ->
                         if (!isCurrent(state)) return@update state
                         state.copy(connectionPhase = phase)

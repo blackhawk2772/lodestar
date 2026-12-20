@@ -78,10 +78,18 @@ async fn paused_participant_receives_no_positions_cannot_broadcast_and_gets_snap
     let addr = spawn_server(store).await;
 
     let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
-    let mut peer_a_ws =
-        connect_ws(addr, &peer_a.excursion_id.to_string(), &peer_a.session_token).await;
-    let mut peer_b_ws =
-        connect_ws(addr, &peer_b.excursion_id.to_string(), &peer_b.session_token).await;
+    let mut peer_a_ws = connect_ws(
+        addr,
+        &peer_a.excursion_id.to_string(),
+        &peer_a.session_token,
+    )
+    .await;
+    let mut peer_b_ws = connect_ws(
+        addr,
+        &peer_b.excursion_id.to_string(),
+        &peer_b.session_token,
+    )
+    .await;
 
     // Drain initial snapshots
     let _ = next_json_frame(&mut host_ws).await;

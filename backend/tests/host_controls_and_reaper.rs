@@ -216,10 +216,18 @@ async fn leave_broadcasts_participant_left_promotes_earliest_host_and_evicts_whe
         .unwrap();
 
     let addr = spawn_server(store.clone()).await;
-    let mut peer_a_ws =
-        connect_ws(addr, &peer_a.excursion_id.to_string(), &peer_a.session_token).await;
-    let mut peer_b_ws =
-        connect_ws(addr, &peer_b.excursion_id.to_string(), &peer_b.session_token).await;
+    let mut peer_a_ws = connect_ws(
+        addr,
+        &peer_a.excursion_id.to_string(),
+        &peer_a.session_token,
+    )
+    .await;
+    let mut peer_b_ws = connect_ws(
+        addr,
+        &peer_b.excursion_id.to_string(),
+        &peer_b.session_token,
+    )
+    .await;
     let _ = next_json_frame(&mut peer_a_ws).await;
     let _ = next_json_frame(&mut peer_b_ws).await;
 
@@ -237,13 +245,19 @@ async fn leave_broadcasts_participant_left_promotes_earliest_host_and_evicts_whe
     assert_eq!(a_ev1["type"], "participant_left");
     assert_eq!(a_ev1["participant_id"], host.participant_id.to_string());
     assert_eq!(a_ev2["type"], "host_changed");
-    assert_eq!(a_ev2["host_participant_id"], peer_a.participant_id.to_string());
+    assert_eq!(
+        a_ev2["host_participant_id"],
+        peer_a.participant_id.to_string()
+    );
 
     let b_ev1 = next_json_frame(&mut peer_b_ws).await;
     let b_ev2 = next_json_frame(&mut peer_b_ws).await;
     assert_eq!(b_ev1["type"], "participant_left");
     assert_eq!(b_ev2["type"], "host_changed");
-    assert_eq!(b_ev2["host_participant_id"], peer_a.participant_id.to_string());
+    assert_eq!(
+        b_ev2["host_participant_id"],
+        peer_a.participant_id.to_string()
+    );
 
     // Promoted Host (peer_a) can now call Host-only rotate-code; peer_b still gets 403
     let (status_a, _) = post_authed(
@@ -499,4 +513,58 @@ async fn eager_pruning_promotes_host_and_evicts_empty_excursion_and_extend_clamp
     assert_eq!(summary.expired_participants, 1);
     assert_eq!(summary.expired_excursions, 1);
     assert_eq!(store.excursion_counts().0, 0);
+}
+
+#[tokio::test]
+async fn http_control_on_expired_excursion_broadcasts_excursion_ended_before_reaper_runs() {
+    let clock = FakeClock::new("2026-12-20T12:00:00Z".parse().unwrap());
+    let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
+    let app = build_router(store.clone());
+    let host = store.create_excursion("Alex").unwrap();
+    let addr = spawn_server(store).await;
+
+    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let _ = next_json_frame(&mut host_ws).await;
+
+    // Advance past 24h TTL without invoking reap_expired()
+    clock.advance(SignedDuration::from_hours(25));
+
+    let (status, _) = post_authed(
+        &app,
+        &format!("/v1/excursions/{}/rotate-code", host.excursion_id),
+        &host.session_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let ended = next_json_frame(&mut host_ws).await;
+    assert_eq!(ended["type"], "excursion_ended");
+    assert_eq!(ended["excursion_id"], host.excursion_id.to_string());
+}
+
+#[tokio::test]
+async fn http_control_on_expired_excursion_broadcasts_excursion_ended_before_reaper_runs() {
+    let clock = FakeClock::new("2026-12-20T12:00:00Z".parse().unwrap());
+    let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
+    let app = build_router(store.clone());
+    let host = store.create_excursion("Alex").unwrap();
+    let addr = spawn_server(store).await;
+
+    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let _ = next_json_frame(&mut host_ws).await;
+
+    // Advance past 24h TTL without invoking reap_expired()
+    clock.advance(SignedDuration::from_hours(25));
+
+    let (status, _) = post_authed(
+        &app,
+        &format!("/v1/excursions/{}/rotate-code", host.excursion_id),
+        &host.session_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let ended = next_json_frame(&mut host_ws).await;
+    assert_eq!(ended["type"], "excursion_ended");
+    assert_eq!(ended["excursion_id"], host.excursion_id.to_string());
 }

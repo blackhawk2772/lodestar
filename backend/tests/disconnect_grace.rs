@@ -143,7 +143,10 @@ async fn disconnected_participant_survives_grace_window_and_receives_snapshot_on
         .find(|p| p["target_id"] == host.participant_id.to_string())
         .expect("host position should be in reconnect snapshot");
     assert_eq!(host_pos_in_snap["lat"], 37.7850);
-    assert_eq!(host_pos_in_snap["server_received_at"], "2026-12-20T10:20:00Z");
+    assert_eq!(
+        host_pos_in_snap["server_received_at"],
+        "2026-12-20T10:20:00Z"
+    );
 }
 
 #[tokio::test]
@@ -272,7 +275,11 @@ async fn expired_offline_participant_frees_slot_when_excursion_was_full() {
 
     // Excursion is full -> 31st join fails
     assert!(store
-        .join_excursion(&host.join_code, "Overflow", store.rate_limit_key("10.0.1.1"))
+        .join_excursion(
+            &host.join_code,
+            "Overflow",
+            store.rate_limit_key("10.0.1.1")
+        )
         .is_err());
 
     // First peer connects then disconnects, and grace window expires

@@ -830,6 +830,7 @@ class StartExcursionStateHolderTest {
                 positions = emptyList(),
             ),
         )
+        advanceUntilIdle()
         // Client must resync SetPaused(false) so server unpauses and pushes a fresh Snapshot!
         assertEquals(ClientEvent.SetPaused(paused = false), sockets.sentEvents.last())
 
