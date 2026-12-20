@@ -28,11 +28,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.lodestar.shared.ActiveExcursion
+import dev.lodestar.shared.ConnectionPhase
 import dev.lodestar.shared.ParticipantView
 
 @Composable
@@ -64,6 +66,7 @@ fun LodestarStartFlow(
     } else {
         ActiveExcursionCodeScreen(
             excursion = activeExcursion,
+            connectionPhase = uiState.connectionPhase,
             deviceHeadingDeg = uiState.deviceHeadingDeg,
             showCalibrationPrompt = uiState.showCalibrationPrompt,
             targets = uiState.targets,
@@ -183,6 +186,7 @@ private fun ExcursionEntryScreen(
 @Composable
 private fun ActiveExcursionCodeScreen(
     excursion: ActiveExcursion,
+    connectionPhase: ConnectionPhase,
     deviceHeadingDeg: Double,
     showCalibrationPrompt: Boolean,
     targets: List<CompassTarget>,
@@ -241,6 +245,22 @@ private fun ActiveExcursionCodeScreen(
                 }
             }
         }
+        if (connectionPhase == ConnectionPhase.RECONNECTING) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                ),
+            ) {
+                Text(
+                    text = stringResource(R.string.connection_reconnecting_banner),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
         if (errorMessage != null) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -291,6 +311,7 @@ private fun ActiveExcursionCodeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 56.dp)
+                        .alpha(if (target.isStale) 0.6f else 1f)
                         .clickable { onSelectTarget(target.targetId) },
                     colors = if (target.isFocused) {
                         CardDefaults.cardColors(

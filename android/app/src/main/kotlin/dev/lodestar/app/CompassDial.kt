@@ -104,11 +104,13 @@ fun CompassDial(
                     center = bezelPoint(center, radius, -deviceHeadingDeg),
                 )
 
-                // Target pips around bezel
+                // Target pips around bezel (dimmed when stale)
                 for (target in targets) {
                     val relBearing = target.relativeBearingDeg ?: continue
+                    val baseColor = if (target.isFocused) focusedColor else targetPipColor
+                    val pipColor = if (target.isStale) baseColor.copy(alpha = 0.38f) else baseColor
                     drawCircle(
-                        color = if (target.isFocused) focusedColor else targetPipColor,
+                        color = pipColor,
                         radius = if (target.isFocused) 9.dp.toPx() else 6.dp.toPx(),
                         center = bezelPoint(center, radius, relBearing),
                     )
@@ -117,6 +119,11 @@ fun CompassDial(
                 // Large directional arrow when a Target is focus-locked with a known bearing
                 val focusedBearing = focusedTarget?.relativeBearingDeg
                 if (focusedBearing != null) {
+                    val effectiveArrowColor = if (focusedTarget.isStale) {
+                        arrowColor.copy(alpha = 0.45f)
+                    } else {
+                        arrowColor
+                    }
                     rotate(degrees = focusedBearing.toFloat(), pivot = center) {
                         val arrowTop = center.y - radius * 0.58f
                         val arrowBottom = center.y + radius * 0.32f
@@ -128,9 +135,9 @@ fun CompassDial(
                             lineTo(center.x - wingSpan, arrowBottom)
                             close()
                         }
-                        drawPath(path = path, color = arrowColor)
+                        drawPath(path = path, color = effectiveArrowColor)
                         drawLine(
-                            color = arrowColor,
+                            color = effectiveArrowColor,
                             start = Offset(center.x, arrowTop),
                             end = Offset(center.x, center.y + radius * 0.14f),
                             strokeWidth = 3.dp.toPx(),
@@ -161,7 +168,11 @@ fun CompassDial(
                 text = focusedTarget.formattedSummary(waitingLabel = "Locating…"),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (focusedTarget.isStale) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
             )
         }
     }

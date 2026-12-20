@@ -1,7 +1,9 @@
 package dev.lodestar.app
 
 import android.hardware.SensorManager
+import dev.lodestar.shared.CadenceMode
 import dev.lodestar.shared.ClientEvent
+import dev.lodestar.shared.ConnectionPhase
 import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.ExcursionConnection
 import dev.lodestar.shared.ExcursionSocketFactory
@@ -289,7 +291,7 @@ class StartExcursionStateHolderTest {
         assertEquals(1, holder.uiState.value.participants.size)
 
         newListener.onFailure(LodestarError.NetworkError("live disconnect"))
-        assertEquals("live disconnect", holder.uiState.value.errorMessage)
+        assertEquals(ConnectionPhase.RECONNECTING, holder.uiState.value.connectionPhase)
     }
 
     @Test
@@ -448,5 +450,152 @@ class StartExcursionStateHolderTest {
             MagnetometerAccuracy.UNRELIABLE,
             ExcursionSensorController.mapSensorAccuracy(99),
         )
+    }
+
+    @Test
+    fun marksStaleTargetPositionsWithHumanReadableAge() = runTest {
+        var nowMs = java.time.Instant.parse("2026-12-20T10:04:10Z").toEpochMilli()
+        val client = LodestarClient {
+            HttpResult(
+                statusCode = 201,
+                body = """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-1","expires_at":"2026-12-20T20:00:00Z"}""",
+            )
+        }
+        val sockets = FakeSocketFactory()
+        val holder = StartExcursionStateHolder(
+            client = client,
+            socketFactory = sockets,
+            scope = this,
+            nowEpochMsProvider = { nowMs },
+        )
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        advanceUntilIdle()
+
+        holder.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = GeoPoint(0.0, 0.0, altMeters = 10.0),
+                recordedAtIso = "2026-12-20T10:04:00Z",
+                elapsedRealtimeMs = 1_000L,
+            ),
+        )
+        sockets.lastListener!!.onEvent(
+            ServerEvent.Snapshot(
+                excursionId = "exc-1",
+                selfParticipantId = "p-self",
+                participants = listOf(
+                    ParticipantView("p-self", "Alex", isHost = true),
+                    ParticipantView("p-peer", "Sam", isHost = false),
+                ),
+                positions = listOf(
+                    PositionView(
+                        targetId = "p-peer",
+                        targetKind = TargetKind.PARTICIPANT,
+                        lat = 0.0,
+                        lng = 0.01,
+                        altMeters = 25.0,
+                        recordedAt = "2026-12-20T10:00:00Z",
+                        serverReceivedAt = "2026-12-20T10:00:00Z",
+                    ),
+                ),
+            ),
+        )
+
+        val target = holder.uiState.value.targets.single()
+        assertTrue(target.isStale)
+        assertEquals("4m ago", target.stalenessLabel)
+        assertTrue(target.formattedSummary("Waiting").endsWith("4m ago"))
+
+        // Clock ticks forward to 5m ago
+        nowMs = java.time.Instant.parse("2026-12-20T10:05:10Z").toEpochMilli()
+        holder.onClockTick()
+        assertEquals("5m ago", holder.uiState.value.targets.single().stalenessLabel)
+    }
+
+    @Test
+    fun notFound404EndsActiveExcursionCleanlyWithoutRetrying() = runTest {
+        val client = LodestarClient {
+            HttpResult(
+                statusCode = 201,
+                body = """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-1","expires_at":"2026-12-20T20:00:00Z"}""",
+            )
+        }
+        val sockets = FakeSocketFactory()
+        val holder = StartExcursionStateHolder(
+            client = client,
+            socketFactory = sockets,
+            scope = this,
+        )
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        advanceUntilIdle()
+
+        sockets.lastListener!!.onFailure(LodestarError.NotFound("Excursion ended"))
+        advanceUntilIdle()
+
+        assertNull(holder.uiState.value.activeExcursion)
+        assertEquals("Excursion ended — start or rejoin", holder.uiState.value.errorMessage)
+        assertEquals(1, sockets.connectCount)
+    }
+
+    @Test
+    fun enforcesAdaptiveCadenceAndPauseOnOutboundPositionUpdates() = runTest {
+        val client = LodestarClient {
+            HttpResult(
+                statusCode = 201,
+                body = """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-1","expires_at":"2026-12-20T20:00:00Z"}""",
+            )
+        }
+        val sockets = FakeSocketFactory()
+        val holder = StartExcursionStateHolder(
+            client = client,
+            socketFactory = sockets,
+            scope = this,
+        )
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        advanceUntilIdle()
+
+        // First Position publishes
+        holder.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = GeoPoint(37.7749, -122.4194),
+                speedMps = 4.0,
+                recordedAtIso = "2026-12-20T10:00:00Z",
+                elapsedRealtimeMs = 1_000L,
+            ),
+        )
+        assertEquals(1, sockets.sentEvents.size)
+
+        // 1s later same spot -> suppressed by cadence
+        holder.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = GeoPoint(37.7749, -122.4194),
+                speedMps = 4.0,
+                recordedAtIso = "2026-12-20T10:00:01Z",
+                elapsedRealtimeMs = 2_000L,
+            ),
+        )
+        assertEquals(1, sockets.sentEvents.size)
+
+        // Low-battery switches profile to LOW_BATTERY (60s)
+        holder.onDevicePowerOrAppState(isLowBattery = true)
+        assertEquals(CadenceMode.LOW_BATTERY, holder.uiState.value.gpsRequestProfile.mode)
+
+        // Pausing suppresses outbound updates even after 60s
+        holder.onTogglePause()
+        assertTrue(holder.uiState.value.isPaused)
+        holder.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = GeoPoint(37.7800, -122.4194),
+                speedMps = 4.0,
+                recordedAtIso = "2026-12-20T10:02:00Z",
+                elapsedRealtimeMs = 120_000L,
+            ),
+        )
+        assertEquals(1, sockets.sentEvents.size)
     }
 }
