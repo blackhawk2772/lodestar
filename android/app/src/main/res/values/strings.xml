@@ -16,4 +16,10 @@
     <string name="sharing_paused_body">Your Position is not being shared, and other Targets are hidden until you resume.</string>
     <string name="sharing_paused_resume">Resume Sharing</string>
     <string name="sharing_pause_button">Pause Sharing</string>
+    <string name="host_controls_button">Host Controls</string>
+    <string name="host_controls_title">Host Controls</string>
+    <string name="host_controls_rotate_code">Rotate Join Code</string>
+    <string name="host_controls_extend">Extend Excursion (+24h)</string>
+    <string name="host_controls_end">End Excursion for Everyone</string>
+    <string name="host_controls_close">Close</string>
 </resources>

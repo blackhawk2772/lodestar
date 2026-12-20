@@ -206,6 +206,101 @@ class LodestarClient(
         )
     }
 
+    suspend fun rotateJoinCode(
+        excursionId: String,
+        sessionToken: String,
+    ): LodestarOutcome<String> {
+        val httpResult = when (
+            val response = executeSafely(
+                HttpRequest(
+                    method = HttpMethod.POST,
+                    path = "/v1/excursions/$excursionId/rotate-code",
+                    headers = mapOf("Authorization" to "Bearer $sessionToken"),
+                ),
+            )
+        ) {
+            is LodestarOutcome.Success -> response.value
+            is LodestarOutcome.Failure -> return response
+        }
+
+        if (httpResult.statusCode != 200) {
+            return LodestarOutcome.Failure(mapHttpError(httpResult))
+        }
+
+        val decoded = try {
+            LodestarJson.decodeFromString(RotateCodeResponse.serializer(), httpResult.body)
+        } catch (_: Exception) {
+            return LodestarOutcome.Failure(
+                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
+            )
+        }
+        return LodestarOutcome.Success(decoded.joinCode)
+    }
+
+    suspend fun extendExcursion(
+        excursionId: String,
+        sessionToken: String,
+    ): LodestarOutcome<String> {
+        val httpResult = when (
+            val response = executeSafely(
+                HttpRequest(
+                    method = HttpMethod.POST,
+                    path = "/v1/excursions/$excursionId/extend",
+                    headers = mapOf("Authorization" to "Bearer $sessionToken"),
+                ),
+            )
+        ) {
+            is LodestarOutcome.Success -> response.value
+            is LodestarOutcome.Failure -> return response
+        }
+
+        if (httpResult.statusCode != 200) {
+            return LodestarOutcome.Failure(mapHttpError(httpResult))
+        }
+
+        val decoded = try {
+            LodestarJson.decodeFromString(ExtendExcursionResponse.serializer(), httpResult.body)
+        } catch (_: Exception) {
+            return LodestarOutcome.Failure(
+                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
+            )
+        }
+        return LodestarOutcome.Success(decoded.expiresAt)
+    }
+
+    suspend fun endExcursion(
+        excursionId: String,
+        sessionToken: String,
+    ): LodestarOutcome<Unit> = postNoContent("/v1/excursions/$excursionId/end", sessionToken)
+
+    suspend fun leaveExcursion(
+        excursionId: String,
+        sessionToken: String,
+    ): LodestarOutcome<Unit> = postNoContent("/v1/excursions/$excursionId/leave", sessionToken)
+
+    private suspend fun postNoContent(
+        path: String,
+        sessionToken: String,
+    ): LodestarOutcome<Unit> {
+        val httpResult = when (
+            val response = executeSafely(
+                HttpRequest(
+                    method = HttpMethod.POST,
+                    path = path,
+                    headers = mapOf("Authorization" to "Bearer $sessionToken"),
+                ),
+            )
+        ) {
+            is LodestarOutcome.Success -> response.value
+            is LodestarOutcome.Failure -> return response
+        }
+        return if (httpResult.statusCode in 200..299) {
+            LodestarOutcome.Success(Unit)
+        } else {
+            LodestarOutcome.Failure(mapHttpError(httpResult))
+        }
+    }
+
     private suspend fun executeSafely(request: HttpRequest): LodestarOutcome<HttpResult> =
         try {
             LodestarOutcome.Success(transport.execute(request))

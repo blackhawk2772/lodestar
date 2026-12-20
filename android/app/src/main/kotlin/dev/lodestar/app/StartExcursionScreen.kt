@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -21,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +48,9 @@ fun LodestarStartFlow(
     onJoinCodeChange: (String) -> Unit,
     onSubmitClick: () -> Unit,
     onTogglePause: () -> Unit,
+    onRotateCode: () -> Unit,
+    onExtendExcursion: () -> Unit,
+    onEndExcursion: () -> Unit,
     onLeaveClick: () -> Unit,
     onSelectTarget: (String?) -> Unit,
     onCopyCode: (String) -> Unit,
@@ -69,6 +75,7 @@ fun LodestarStartFlow(
             excursion = activeExcursion,
             connectionPhase = uiState.connectionPhase,
             isPaused = uiState.isPaused,
+            isSelfHost = uiState.isSelfHost,
             deviceHeadingDeg = uiState.deviceHeadingDeg,
             showCalibrationPrompt = uiState.showCalibrationPrompt,
             targets = uiState.targets,
@@ -79,6 +86,9 @@ fun LodestarStartFlow(
             onCopyCode = onCopyCode,
             onShareCode = onShareCode,
             onTogglePause = onTogglePause,
+            onRotateCode = onRotateCode,
+            onExtendExcursion = onExtendExcursion,
+            onEndExcursion = onEndExcursion,
             onLeaveClick = onLeaveClick,
         )
     }
@@ -191,6 +201,7 @@ private fun ActiveExcursionCodeScreen(
     excursion: ActiveExcursion,
     connectionPhase: ConnectionPhase,
     isPaused: Boolean,
+    isSelfHost: Boolean,
     deviceHeadingDeg: Double,
     showCalibrationPrompt: Boolean,
     targets: List<CompassTarget>,
@@ -201,9 +212,59 @@ private fun ActiveExcursionCodeScreen(
     onCopyCode: (String) -> Unit,
     onShareCode: (String) -> Unit,
     onTogglePause: () -> Unit,
+    onRotateCode: () -> Unit,
+    onExtendExcursion: () -> Unit,
+    onEndExcursion: () -> Unit,
     onLeaveClick: () -> Unit,
 ) {
     var copied by rememberSaveable(excursion.joinCode) { mutableStateOf(false) }
+    var showHostControls by rememberSaveable(excursion.excursionId) { mutableStateOf(false) }
+
+    if (showHostControls && isSelfHost) {
+        AlertDialog(
+            onDismissRequest = { showHostControls = false },
+            title = { Text(stringResource(R.string.host_controls_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onRotateCode()
+                            showHostControls = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.host_controls_rotate_code))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onExtendExcursion()
+                            showHostControls = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.host_controls_extend))
+                    }
+                    Button(
+                        onClick = {
+                            onEndExcursion()
+                            showHostControls = false
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.host_controls_end))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHostControls = false }) {
+                    Text(stringResource(R.string.host_controls_close))
+                }
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -400,7 +461,18 @@ private fun ActiveExcursionCodeScreen(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(16.dp))
+        if (isSelfHost) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { showHostControls = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text(stringResource(R.string.host_controls_button))
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

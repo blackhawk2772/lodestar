@@ -133,6 +133,27 @@ sealed interface ServerEvent {
     ) : ServerEvent
 
     @Serializable
+    @SerialName("participant_left")
+    data class ParticipantLeft(
+        override val v: Int = 1,
+        @SerialName("participant_id") val participantId: String,
+    ) : ServerEvent
+
+    @Serializable
+    @SerialName("host_changed")
+    data class HostChanged(
+        override val v: Int = 1,
+        @SerialName("host_participant_id") val hostParticipantId: String,
+    ) : ServerEvent
+
+    @Serializable
+    @SerialName("excursion_ended")
+    data class ExcursionEnded(
+        override val v: Int = 1,
+        @SerialName("excursion_id") val excursionId: String,
+    ) : ServerEvent
+
+    @Serializable
     @SerialName("position_broadcast")
     data class PositionBroadcast(
         override val v: Int = 1,
@@ -147,6 +168,16 @@ sealed interface ServerEvent {
         val message: String,
     ) : ServerEvent
 }
+
+@Serializable
+data class RotateCodeResponse(
+    @SerialName("join_code") val joinCode: String,
+)
+
+@Serializable
+data class ExtendExcursionResponse(
+    @SerialName("expires_at") val expiresAt: String,
+)
 
 @Serializable
 data class ErrorResponse(

@@ -86,6 +86,16 @@ impl fmt::Debug for JoinExcursionResponse {
 }
 
 #[derive(Debug, Serialize)]
+struct RotateCodeResponse {
+    join_code: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ExtendExcursionResponse {
+    expires_at: Timestamp,
+}
+
+#[derive(Debug, Serialize)]
 struct ErrorResponse {
     error: &'static str,
 }
@@ -105,6 +115,10 @@ pub fn build_router_with_config(store: ExcursionStore, config: HttpConfig) -> Ro
         .route("/metrics", get(prometheus_metrics))
         .route("/v1/excursions", post(create_excursion))
         .route("/v1/excursions/join", post(join_excursion))
+        .route("/v1/excursions/{id}/rotate-code", post(rotate_code))
+        .route("/v1/excursions/{id}/extend", post(extend_excursion))
+        .route("/v1/excursions/{id}/end", post(end_excursion))
+        .route("/v1/excursions/{id}/leave", post(leave_excursion))
         .route("/v1/excursions/{id}/ws", get(excursion_ws))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -209,6 +223,74 @@ async fn join_excursion(
                 }),
             )
                 .into_response()
+        }
+        Err(err) => domain_error_response(&state.metrics, err),
+    }
+}
+
+async fn rotate_code(
+    State(state): State<AppState>,
+    Path(excursion_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return domain_error_response(&state.metrics, DomainError::Unauthorized);
+    };
+    match state.store.rotate_join_code(excursion_id, token) {
+        Ok(join_code) => {
+            info!(%excursion_id, "join code rotated");
+            (StatusCode::OK, Json(RotateCodeResponse { join_code })).into_response()
+        }
+        Err(err) => domain_error_response(&state.metrics, err),
+    }
+}
+
+async fn extend_excursion(
+    State(state): State<AppState>,
+    Path(excursion_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return domain_error_response(&state.metrics, DomainError::Unauthorized);
+    };
+    match state.store.extend_excursion(excursion_id, token) {
+        Ok(expires_at) => {
+            info!(%excursion_id, "excursion extended");
+            (StatusCode::OK, Json(ExtendExcursionResponse { expires_at })).into_response()
+        }
+        Err(err) => domain_error_response(&state.metrics, err),
+    }
+}
+
+async fn end_excursion(
+    State(state): State<AppState>,
+    Path(excursion_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return domain_error_response(&state.metrics, DomainError::Unauthorized);
+    };
+    match state.store.end_excursion(excursion_id, token) {
+        Ok(()) => {
+            info!(%excursion_id, "excursion ended by host");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(err) => domain_error_response(&state.metrics, err),
+    }
+}
+
+async fn leave_excursion(
+    State(state): State<AppState>,
+    Path(excursion_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return domain_error_response(&state.metrics, DomainError::Unauthorized);
+    };
+    match state.store.leave_excursion(excursion_id, token) {
+        Ok(()) => {
+            info!(%excursion_id, "participant left excursion");
+            StatusCode::NO_CONTENT.into_response()
         }
         Err(err) => domain_error_response(&state.metrics, err),
     }
@@ -347,6 +429,10 @@ fn domain_error_response(metrics: &Metrics, err: DomainError) -> Response {
             "too many failed join attempts; please try again shortly",
         ),
         DomainError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+        DomainError::Forbidden => (
+            StatusCode::FORBIDDEN,
+            "only the Host can perform this action",
+        ),
     };
     (status, Json(ErrorResponse { error: message })).into_response()
 }
