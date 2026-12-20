@@ -40,12 +40,22 @@ Instructions and context for AI agents working in this repository.
 ## Commands
 
 - **Backend (Rust)**:
-  - `cargo test --manifest-path backend/Cargo.toml`
+  - `cargo test --locked --manifest-path backend/Cargo.toml`
   - `cargo clippy --all-targets --manifest-path backend/Cargo.toml -- -D warnings`
   - `cargo fmt --manifest-path backend/Cargo.toml -- --check`
+  - `(cd backend && cargo audit && cargo deny check)`
+  - Containerized dev server: `./scripts/dev-backend.sh`
+- **Production OCI Container (rootless Podman)**:
+  - `podman build -f deploy/Containerfile -t lodestar-backend:local .`
+  - `podman run --rm --read-only -p 8080:8080 lodestar-backend:local`
 - **Android (rootless Podman builder — keeps host OS clean)**:
   - Build image once: `podman build -f deploy/Containerfile.android-builder -t lodestar-android-builder .`
-  - Test & build APK: `podman run --rm --userns=keep-id -v "$PWD:/workspace:Z" -v lodestar-gradle-cache:/home/ubuntu/.gradle localhost/lodestar-android-builder:latest gradle :shared:test :app:assembleDebug --no-daemon`
+  - Test, lint & build APK (default emulator URL `http://10.0.2.2:8080`): `podman run --rm --userns=keep-id -v "$PWD:/workspace:z" -v lodestar-gradle-cache:/home/ubuntu/.gradle localhost/lodestar-android-builder:latest gradle :shared:test :app:lintDebug :app:assembleDebug --no-daemon`
+  - Build APK for physical phone (`adb reverse`): append `-PbackendBaseUrl=http://127.0.0.1:8080`
+  - Physical phone helper: `./scripts/android-device.sh deploy <PHONE_IP>:<PORT>`
+- **Simulated Peer (containerized, zero host installs)**:
+  - `./scripts/sim-peer.sh --code <JOIN_CODE>`
+  - Unit tests: `PYTHONPATH=scripts python3 -m unittest scripts/test_sim_peer.py`
 
 ## Conventions
 

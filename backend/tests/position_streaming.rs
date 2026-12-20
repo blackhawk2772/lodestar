@@ -1,42 +1,22 @@
+mod common;
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use common::FakeClock;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
-use lodestar_backend::{build_router, Clock, ExcursionStore};
+use jiff::SignedDuration;
+use lodestar_backend::{build_router, ExcursionStore};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
-
-#[derive(Clone)]
-struct FakeClock {
-    now: Arc<Mutex<DateTime<Utc>>>,
-}
-
-impl FakeClock {
-    fn new(start: DateTime<Utc>) -> Self {
-        Self {
-            now: Arc::new(Mutex::new(start)),
-        }
-    }
-
-    fn advance(&self, delta: ChronoDuration) {
-        *self.now.lock().unwrap() += delta;
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> DateTime<Utc> {
-        *self.now.lock().unwrap()
-    }
-}
 
 async fn spawn_server(store: ExcursionStore) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -83,11 +63,7 @@ async fn next_json_frame(stream: &mut WsStream) -> Value {
 
 #[tokio::test]
 async fn position_update_fans_out_to_peer_and_populates_late_joiner_snapshot() {
-    let clock = FakeClock::new(
-        DateTime::parse_from_rfc3339("2026-12-19T20:00:00Z")
-            .unwrap()
-            .into(),
-    );
+    let clock = FakeClock::new("2026-12-19T20:00:00Z".parse().unwrap());
     let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
     let host = store.create_excursion("Alex").unwrap();
     let peer = store
@@ -147,7 +123,7 @@ async fn position_update_fans_out_to_peer_and_populates_late_joiner_snapshot() {
     assert_eq!(positions[0]["lat"], 37.7749);
 
     // After Position TTL expires (61 minutes), a fresh Snapshot omits stale Position
-    clock.advance(ChronoDuration::minutes(61));
+    clock.advance(SignedDuration::from_mins(61));
     let mut refreshed_ws =
         connect_ws(addr, &late.excursion_id.to_string(), &late.session_token).await;
     let refreshed_snap = next_json_frame(&mut refreshed_ws).await;
@@ -199,11 +175,7 @@ async fn position_update_rejects_out_of_bounds_coordinates() {
 
 #[tokio::test]
 async fn position_update_enforces_per_session_rate_limit() {
-    let clock = FakeClock::new(
-        DateTime::parse_from_rfc3339("2026-12-19T20:00:00Z")
-            .unwrap()
-            .into(),
-    );
+    let clock = FakeClock::new("2026-12-19T20:00:00Z".parse().unwrap());
     let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
     let host = store.create_excursion("Alex").unwrap();
     let peer = store
@@ -252,7 +224,7 @@ async fn position_update_enforces_per_session_rate_limit() {
     assert_eq!(err["code"], "rate_limited");
 
     // Advance clock past 10s window; updates succeed again
-    clock.advance(ChronoDuration::seconds(11));
+    clock.advance(SignedDuration::from_secs(11));
     host_ws
         .send(Message::Text(overflow.to_string().into()))
         .await
@@ -375,11 +347,7 @@ async fn structured_logs_never_contain_coordinates_or_session_tokens() {
 
 #[tokio::test]
 async fn malformed_frames_count_toward_ws_rate_limit() {
-    let clock = FakeClock::new(
-        DateTime::parse_from_rfc3339("2026-12-19T20:00:00Z")
-            .unwrap()
-            .into(),
-    );
+    let clock = FakeClock::new("2026-12-19T20:00:00Z".parse().unwrap());
     let store = ExcursionStore::with_clock(Arc::new(clock));
     let host = store.create_excursion("Alex").unwrap();
     let addr = spawn_server(store).await;

@@ -1,5 +1,6 @@
 mod domain;
 mod http;
+mod metrics;
 
 pub use domain::{
     ClientEvent, Clock, CreatedExcursion, DomainError, ExcursionStore, JoinedExcursion,

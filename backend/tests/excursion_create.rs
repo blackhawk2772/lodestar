@@ -2,18 +2,18 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
+use jiff::Timestamp;
 use lodestar_backend::{build_router, Clock, ExcursionStore};
 use serde_json::Value;
 use tower::ServiceExt;
 
 const CROCKFORD_ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-struct FixedClock(DateTime<Utc>);
+struct FixedClock(Timestamp);
 
 impl Clock for FixedClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> Timestamp {
         self.0
     }
 }
@@ -62,9 +62,7 @@ async fn healthz_returns_200_ok() {
 
 #[tokio::test]
 async fn create_excursion_returns_crockford_join_code_token_and_exact_24h_expiry() {
-    let fixed_now = DateTime::parse_from_rfc3339("2026-12-19T20:00:00Z")
-        .unwrap()
-        .to_utc();
+    let fixed_now: Timestamp = "2026-12-19T20:00:00Z".parse().unwrap();
     let app = build_router(ExcursionStore::with_clock(Arc::new(FixedClock(fixed_now))));
 
     let response = post_create(app, r#"{"display_name":"  Alex  "}"#.to_string()).await;

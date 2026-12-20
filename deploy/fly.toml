@@ -1,0 +1,34 @@
+# Fly.io deployment manifest for Lodestar v1.
+# IMPORTANT: v1 holds all Excursion state strictly in RAM (ADR 0001).
+# Keep pinned to strictly 1 machine in a single region with auto_stop_machines = "off"
+# until Valkey pub/sub is introduced in v2.
+
+app = "lodestar-backend"
+primary_region = "fra"
+
+[build]
+  dockerfile = "deploy/Containerfile"
+
+[env]
+  PORT = "8080"
+  RUST_LOG = "info"
+  TRUST_PROXY_HEADERS = "true"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
