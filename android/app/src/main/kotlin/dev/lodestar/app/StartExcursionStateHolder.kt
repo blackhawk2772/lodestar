@@ -86,6 +86,7 @@ data class StartExcursionUiState(
 
     val targets: List<CompassTarget>
         get() {
+            if (isPaused) return emptyList()
             val selfId = activeExcursion?.participantId
             return participants
                 .filter { it.participantId != selfId }
@@ -194,7 +195,20 @@ class StartExcursionStateHolder(
     }
 
     fun onTogglePause() {
-        _uiState.update { it.copy(isPaused = !it.isPaused) }
+        var nextPaused = false
+        _uiState.update { state ->
+            nextPaused = !state.isPaused
+            if (nextPaused) {
+                state.copy(
+                    isPaused = true,
+                    positions = emptyMap(),
+                    focusedTargetId = null,
+                )
+            } else {
+                state.copy(isPaused = false)
+            }
+        }
+        activeConnection?.send(ClientEvent.SetPaused(paused = nextPaused))
     }
 
     fun onNetworkAvailable() {
@@ -338,14 +352,25 @@ class StartExcursionStateHolder(
                     if (cancelled.get()) return
                     val nowMs = nowEpochMsProvider()
                     when (event) {
-                        is ServerEvent.Snapshot -> _uiState.update { state ->
-                            if (!isCurrent(state)) return@update state
-                            state.copy(
-                                participants = event.participants,
-                                positions = event.positions.associateBy { it.targetId },
-                                nowEpochMs = nowMs,
-                                errorMessage = null,
-                            )
+                        is ServerEvent.Snapshot -> {
+                            var shouldResyncPaused = false
+                            _uiState.update { state ->
+                                if (!isCurrent(state)) return@update state
+                                shouldResyncPaused = state.isPaused
+                                state.copy(
+                                    participants = event.participants,
+                                    positions = if (state.isPaused) {
+                                        emptyMap()
+                                    } else {
+                                        event.positions.associateBy { it.targetId }
+                                    },
+                                    nowEpochMs = nowMs,
+                                    errorMessage = null,
+                                )
+                            }
+                            if (shouldResyncPaused) {
+                                activeConnection?.send(ClientEvent.SetPaused(paused = true))
+                            }
                         }
                         is ServerEvent.ParticipantJoined -> _uiState.update { state ->
                             if (!isCurrent(state)) return@update state
@@ -356,7 +381,7 @@ class StartExcursionStateHolder(
                             }
                         }
                         is ServerEvent.PositionBroadcast -> _uiState.update { state ->
-                            if (!isCurrent(state)) return@update state
+                            if (!isCurrent(state) || state.isPaused) return@update state
                             state.copy(
                                 positions = state.positions + (event.position.targetId to event.position),
                                 nowEpochMs = nowMs,

@@ -198,6 +198,10 @@ pub enum ClientEvent {
         accuracy_m: Option<f64>,
         recorded_at: Timestamp,
     },
+    SetPaused {
+        v: u8,
+        paused: bool,
+    },
 }
 
 impl fmt::Debug for ClientEvent {
@@ -209,6 +213,11 @@ impl fmt::Debug for ClientEvent {
                 .field("lat", &"[REDACTED]")
                 .field("lng", &"[REDACTED]")
                 .field("recorded_at", recorded_at)
+                .finish(),
+            ClientEvent::SetPaused { v, paused } => f
+                .debug_struct("SetPaused")
+                .field("v", v)
+                .field("paused", paused)
                 .finish(),
         }
     }
@@ -334,12 +343,33 @@ impl WsConnectionHandle {
                     }),
                 }
             }
+            ClientEvent::SetPaused { v, paused } => {
+                if v != 1 {
+                    return Some(ServerEvent::Error {
+                        v: 1,
+                        code: "invalid_message",
+                        message: "unsupported protocol version",
+                    });
+                }
+                match self
+                    .store
+                    .set_paused(self.excursion_id, self.participant_id, paused)
+                {
+                    Ok(snapshot_opt) => snapshot_opt,
+                    Err(_) => Some(ServerEvent::Error {
+                        v: 1,
+                        code: DomainError::ExcursionNotFound.code(),
+                        message: "excursion is no longer active",
+                    }),
+                }
+            }
         }
     }
 
     /// Returns the next event for this connection, starting with the initial `Snapshot`,
-    /// filtering out self-echoed events, and resyncing with a fresh `Snapshot` if the
-    /// broadcast channel lags. Cancel-safe for use inside `tokio::select!`.
+    /// filtering out self-echoed events and outbound `PositionBroadcast`s while paused,
+    /// and resyncing with a fresh `Snapshot` if the broadcast channel lags.
+    /// Cancel-safe for use inside `tokio::select!`.
     pub async fn next_event(&mut self) -> Option<ServerEvent> {
         if let Some(snapshot) = self.initial_snapshot.take() {
             return Some(snapshot);
@@ -349,6 +379,11 @@ impl WsConnectionHandle {
             match self.rx.recv().await {
                 Ok(ev) => {
                     if should_skip_self_event(&ev, self.participant_id) {
+                        continue;
+                    }
+                    if matches!(ev, ServerEvent::PositionBroadcast { .. })
+                        && self.store.is_paused(self.excursion_id, self.participant_id)
+                    {
                         continue;
                     }
                     return Some(ev);
@@ -385,6 +420,7 @@ struct ParticipantRecord {
     id: Uuid,
     display_name: String,
     token_hash: [u8; 32],
+    is_paused: bool,
     joined_at: Timestamp,
     active_connections: usize,
     disconnected_at: Option<Timestamp>,
@@ -488,6 +524,7 @@ impl ExcursionStore {
             id: participant_id,
             display_name: trimmed.to_string(),
             token_hash,
+            is_paused: false,
             joined_at: now,
             active_connections: 0,
             disconnected_at: None,
@@ -576,6 +613,7 @@ impl ExcursionStore {
             id: participant_id,
             display_name: trimmed.to_string(),
             token_hash,
+            is_paused: false,
             joined_at: now,
             active_connections: 0,
             disconnected_at: None,
@@ -692,6 +730,47 @@ impl ExcursionStore {
         Ok(())
     }
 
+    fn is_paused(&self, excursion_id: Uuid, participant_id: Uuid) -> bool {
+        let Ok(store) = self.inner.read() else {
+            return false;
+        };
+        store
+            .excursions
+            .get(&excursion_id)
+            .and_then(|e| e.participants.get(&participant_id))
+            .is_some_and(|p| p.is_paused)
+    }
+
+    fn set_paused(
+        &self,
+        excursion_id: Uuid,
+        participant_id: Uuid,
+        paused: bool,
+    ) -> Result<Option<ServerEvent>, DomainError> {
+        let now = self.clock.now();
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let excursion = store
+            .excursions
+            .get_mut(&excursion_id)
+            .ok_or(DomainError::ExcursionNotFound)?;
+
+        if now >= excursion.expires_at {
+            return Err(DomainError::ExcursionNotFound);
+        }
+
+        let participant = excursion
+            .participants
+            .get_mut(&participant_id)
+            .ok_or(DomainError::Unauthorized)?;
+        participant.is_paused = paused;
+
+        if paused {
+            Ok(None)
+        } else {
+            Ok(Some(snapshot_for_excursion(excursion, participant_id, now)))
+        }
+    }
+
     fn update_position(
         &self,
         excursion_id: Uuid,
@@ -711,8 +790,13 @@ impl ExcursionStore {
             return Err(DomainError::ExcursionNotFound);
         }
 
-        if !excursion.participants.contains_key(&participant_id) {
-            return Err(DomainError::Unauthorized);
+        let participant = excursion
+            .participants
+            .get(&participant_id)
+            .ok_or(DomainError::Unauthorized)?;
+
+        if participant.is_paused {
+            return Ok(());
         }
 
         let position = PositionView {
@@ -778,23 +862,33 @@ fn snapshot_for_excursion(
         })
         .collect();
 
-    let position_cutoff = now
-        .checked_sub(SignedDuration::from_secs(POSITION_TTL_SECS))
-        .expect("valid position cutoff");
-    let mut positions: Vec<PositionView> = excursion
-        .positions
-        .values()
-        .filter(|pos| {
-            pos.server_received_at > position_cutoff
-                && (pos.target_kind != TargetKind::Participant
-                    || excursion
-                        .participants
-                        .get(&pos.target_id)
-                        .is_some_and(|p| !p.is_grace_expired(now)))
-        })
-        .cloned()
-        .collect();
-    positions.sort_by_key(|p| p.target_id);
+    let recipient_paused = excursion
+        .participants
+        .get(&self_participant_id)
+        .is_some_and(|p| p.is_paused);
+
+    let positions: Vec<PositionView> = if recipient_paused {
+        Vec::new()
+    } else {
+        let position_cutoff = now
+            .checked_sub(SignedDuration::from_secs(POSITION_TTL_SECS))
+            .expect("valid position cutoff");
+        let mut out: Vec<PositionView> = excursion
+            .positions
+            .values()
+            .filter(|pos| {
+                pos.server_received_at > position_cutoff
+                    && (pos.target_kind != TargetKind::Participant
+                        || excursion
+                            .participants
+                            .get(&pos.target_id)
+                            .is_some_and(|p| !p.is_grace_expired(now)))
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|p| p.target_id);
+        out
+    };
 
     ServerEvent::Snapshot {
         v: 1,

@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
                         onDisplayNameChange = stateHolder::onDisplayNameChange,
                         onJoinCodeChange = stateHolder::onJoinCodeChange,
                         onSubmitClick = stateHolder::onSubmit,
+                        onTogglePause = stateHolder::onTogglePause,
                         onLeaveClick = stateHolder::onLeaveExcursion,
                         onSelectTarget = stateHolder::onSelectTarget,
                         onCopyCode = ::copyJoinCode,

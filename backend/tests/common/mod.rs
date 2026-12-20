@@ -15,6 +15,7 @@ impl FakeClock {
         }
     }
 
+    #[allow(dead_code)]
     pub fn advance(&self, delta: SignedDuration) {
         let mut guard = self.now.lock().unwrap();
         *guard = guard.checked_add(delta).unwrap();

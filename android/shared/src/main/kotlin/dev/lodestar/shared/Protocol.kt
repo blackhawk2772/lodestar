@@ -93,6 +93,13 @@ sealed interface ClientEvent {
         override fun toString(): String =
             "PositionUpdate(v=$v, lat=[REDACTED], lng=[REDACTED], recordedAt=$recordedAt)"
     }
+
+    @Serializable
+    @SerialName("set_paused")
+    data class SetPaused(
+        @EncodeDefault override val v: Int = 1,
+        val paused: Boolean,
+    ) : ClientEvent
 }
 
 @Serializable

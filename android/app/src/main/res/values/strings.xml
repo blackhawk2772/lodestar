@@ -12,4 +12,8 @@
     <string name="notification_action_pause">Pause</string>
     <string name="notification_action_resume">Resume</string>
     <string name="notification_action_leave">Leave</string>
+    <string name="sharing_paused_title">Sharing paused — others hidden</string>
+    <string name="sharing_paused_body">Your Position is not being shared, and other Targets are hidden until you resume.</string>
+    <string name="sharing_paused_resume">Resume Sharing</string>
+    <string name="sharing_pause_button">Pause Sharing</string>
 </resources>
