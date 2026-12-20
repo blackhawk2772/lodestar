@@ -298,4 +298,66 @@ class LodestarClientTest {
         )
         assertTrue(resumedJson.contains(""""paused":false"""))
     }
+
+    @Test
+    fun hostControlAndLeaveEndpointsSendBearerAuthAndDecodeLifecycleEvents() = runTest {
+        val requests = mutableListOf<HttpRequest>()
+        val client = LodestarClient { req ->
+            requests += req
+            when (req.path) {
+                "/v1/excursions/exc-1/rotate-code" ->
+                    HttpResult(200, """{"join_code":"R4T8VN"}""")
+                "/v1/excursions/exc-1/extend" ->
+                    HttpResult(200, """{"expires_at":"2026-12-22T12:00:00Z"}""")
+                "/v1/excursions/exc-1/end" ->
+                    HttpResult(204, "")
+                "/v1/excursions/exc-1/leave" ->
+                    HttpResult(204, "")
+                else -> HttpResult(403, """{"error":"only the Host can perform this action"}""")
+            }
+        }
+
+        val rotated = assertIs<LodestarOutcome.Success<String>>(
+            client.rotateJoinCode("exc-1", "tok-host"),
+        )
+        assertEquals("R4T8VN", rotated.value)
+        assertEquals("Bearer tok-host", requests.last().headers["Authorization"])
+
+        val extended = assertIs<LodestarOutcome.Success<String>>(
+            client.extendExcursion("exc-1", "tok-host"),
+        )
+        assertEquals("2026-12-22T12:00:00Z", extended.value)
+
+        assertIs<LodestarOutcome.Success<Unit>>(client.endExcursion("exc-1", "tok-host"))
+        assertIs<LodestarOutcome.Success<Unit>>(client.leaveExcursion("exc-1", "tok-peer"))
+
+        val forbidden = assertIs<LodestarOutcome.Failure>(
+            client.rotateJoinCode("exc-other", "tok-peer"),
+        )
+        assertIs<LodestarError.Forbidden>(forbidden.error)
+
+        val left = assertIs<ServerEvent.ParticipantLeft>(
+            LodestarJson.decodeFromString(
+                ServerEvent.serializer(),
+                """{"v":1,"type":"participant_left","participant_id":"p-2"}""",
+            ),
+        )
+        assertEquals("p-2", left.participantId)
+
+        val hostChanged = assertIs<ServerEvent.HostChanged>(
+            LodestarJson.decodeFromString(
+                ServerEvent.serializer(),
+                """{"v":1,"type":"host_changed","host_participant_id":"p-3"}""",
+            ),
+        )
+        assertEquals("p-3", hostChanged.hostParticipantId)
+
+        val ended = assertIs<ServerEvent.ExcursionEnded>(
+            LodestarJson.decodeFromString(
+                ServerEvent.serializer(),
+                """{"v":1,"type":"excursion_ended","excursion_id":"exc-1"}""",
+            ),
+        )
+        assertEquals("exc-1", ended.excursionId)
+    }
 }

@@ -54,15 +54,20 @@ class MainActivity : ComponentActivity() {
                 Surface {
                     LodestarStartFlow(
                         uiState = uiState,
-                        onSelectMode = stateHolder::onSelectMode,
-                        onDisplayNameChange = stateHolder::onDisplayNameChange,
-                        onJoinCodeChange = stateHolder::onJoinCodeChange,
-                        onSubmitClick = stateHolder::onSubmit,
-                        onTogglePause = stateHolder::onTogglePause,
-                        onLeaveClick = stateHolder::onLeaveExcursion,
-                        onSelectTarget = stateHolder::onSelectTarget,
-                        onCopyCode = ::copyJoinCode,
-                        onShareCode = ::shareJoinCode,
+                        actions = ExcursionActions(
+                            onSelectMode = stateHolder::onSelectMode,
+                            onDisplayNameChange = stateHolder::onDisplayNameChange,
+                            onJoinCodeChange = stateHolder::onJoinCodeChange,
+                            onSubmitClick = stateHolder::onSubmit,
+                            onTogglePause = stateHolder::onTogglePause,
+                            onRotateCode = stateHolder::onRotateJoinCode,
+                            onExtendExcursion = stateHolder::onExtendExcursion,
+                            onEndExcursion = stateHolder::onEndExcursion,
+                            onLeaveClick = stateHolder::onLeaveExcursion,
+                            onSelectTarget = stateHolder::onSelectTarget,
+                            onCopyCode = ::copyJoinCode,
+                            onShareCode = ::shareJoinCode,
+                        ),
                     )
                 }
             }

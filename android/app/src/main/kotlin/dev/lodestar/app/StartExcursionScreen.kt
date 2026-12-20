@@ -13,14 +13,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,66 +41,49 @@ import dev.lodestar.shared.ActiveExcursion
 import dev.lodestar.shared.ConnectionPhase
 import dev.lodestar.shared.ParticipantView
 
+data class ExcursionActions(
+    val onSelectMode: (EntryMode) -> Unit,
+    val onDisplayNameChange: (String) -> Unit,
+    val onJoinCodeChange: (String) -> Unit,
+    val onSubmitClick: () -> Unit,
+    val onTogglePause: () -> Unit,
+    val onRotateCode: () -> Unit,
+    val onExtendExcursion: () -> Unit,
+    val onEndExcursion: () -> Unit,
+    val onLeaveClick: () -> Unit,
+    val onSelectTarget: (String?) -> Unit,
+    val onCopyCode: (String) -> Unit,
+    val onShareCode: (String) -> Unit,
+)
+
 @Composable
 fun LodestarStartFlow(
     uiState: StartExcursionUiState,
-    onSelectMode: (EntryMode) -> Unit,
-    onDisplayNameChange: (String) -> Unit,
-    onJoinCodeChange: (String) -> Unit,
-    onSubmitClick: () -> Unit,
-    onTogglePause: () -> Unit,
-    onLeaveClick: () -> Unit,
-    onSelectTarget: (String?) -> Unit,
-    onCopyCode: (String) -> Unit,
-    onShareCode: (String) -> Unit,
+    actions: ExcursionActions,
 ) {
     val activeExcursion = uiState.activeExcursion
     if (activeExcursion == null) {
         ExcursionEntryScreen(
-            mode = uiState.mode,
-            onSelectMode = onSelectMode,
-            displayName = uiState.displayName,
-            onDisplayNameChange = onDisplayNameChange,
-            joinCodeInput = uiState.joinCodeInput,
-            onJoinCodeChange = onJoinCodeChange,
-            isLoading = uiState.isLoading,
-            canSubmit = uiState.canSubmit,
-            errorMessage = uiState.errorMessage,
-            onSubmitClick = onSubmitClick,
+            uiState = uiState,
+            actions = actions,
         )
     } else {
         ActiveExcursionCodeScreen(
             excursion = activeExcursion,
-            connectionPhase = uiState.connectionPhase,
-            isPaused = uiState.isPaused,
-            deviceHeadingDeg = uiState.deviceHeadingDeg,
-            showCalibrationPrompt = uiState.showCalibrationPrompt,
-            targets = uiState.targets,
-            focusedTarget = uiState.focusedTarget,
-            participants = uiState.participants,
-            errorMessage = uiState.errorMessage,
-            onSelectTarget = onSelectTarget,
-            onCopyCode = onCopyCode,
-            onShareCode = onShareCode,
-            onTogglePause = onTogglePause,
-            onLeaveClick = onLeaveClick,
+            uiState = uiState,
+            actions = actions,
         )
     }
 }
 
 @Composable
 private fun ExcursionEntryScreen(
-    mode: EntryMode,
-    onSelectMode: (EntryMode) -> Unit,
-    displayName: String,
-    onDisplayNameChange: (String) -> Unit,
-    joinCodeInput: String,
-    onJoinCodeChange: (String) -> Unit,
-    isLoading: Boolean,
-    canSubmit: Boolean,
-    errorMessage: String?,
-    onSubmitClick: () -> Unit,
+    uiState: StartExcursionUiState,
+    actions: ExcursionActions,
 ) {
+    val mode = uiState.mode
+    val isLoading = uiState.isLoading
+    val errorMessage = uiState.errorMessage
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -125,28 +112,28 @@ private fun ExcursionEntryScreen(
         ) {
             if (mode == EntryMode.START) {
                 Button(
-                    onClick = { onSelectMode(EntryMode.START) },
+                    onClick = { actions.onSelectMode(EntryMode.START) },
                     modifier = Modifier.weight(1f),
                 ) { Text("Start") }
                 OutlinedButton(
-                    onClick = { onSelectMode(EntryMode.JOIN) },
+                    onClick = { actions.onSelectMode(EntryMode.JOIN) },
                     modifier = Modifier.weight(1f),
                 ) { Text("Join") }
             } else {
                 OutlinedButton(
-                    onClick = { onSelectMode(EntryMode.START) },
+                    onClick = { actions.onSelectMode(EntryMode.START) },
                     modifier = Modifier.weight(1f),
                 ) { Text("Start") }
                 Button(
-                    onClick = { onSelectMode(EntryMode.JOIN) },
+                    onClick = { actions.onSelectMode(EntryMode.JOIN) },
                     modifier = Modifier.weight(1f),
                 ) { Text("Join") }
             }
         }
         Spacer(modifier = Modifier.height(20.dp))
         OutlinedTextField(
-            value = displayName,
-            onValueChange = onDisplayNameChange,
+            value = uiState.displayName,
+            onValueChange = actions.onDisplayNameChange,
             label = { Text("Display name") },
             singleLine = true,
             enabled = !isLoading,
@@ -155,8 +142,8 @@ private fun ExcursionEntryScreen(
         if (mode == EntryMode.JOIN) {
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
-                value = joinCodeInput,
-                onValueChange = onJoinCodeChange,
+                value = uiState.joinCodeInput,
+                onValueChange = actions.onJoinCodeChange,
                 label = { Text("Join code (e.g. K7M-9PX)") },
                 singleLine = true,
                 enabled = !isLoading,
@@ -173,8 +160,8 @@ private fun ExcursionEntryScreen(
         }
         Spacer(modifier = Modifier.height(16.dp))
         Button(
-            onClick = onSubmitClick,
-            enabled = canSubmit,
+            onClick = actions.onSubmitClick,
+            enabled = uiState.canSubmit,
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (isLoading) {
@@ -186,24 +173,85 @@ private fun ExcursionEntryScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ActiveExcursionCodeScreen(
     excursion: ActiveExcursion,
-    connectionPhase: ConnectionPhase,
-    isPaused: Boolean,
-    deviceHeadingDeg: Double,
-    showCalibrationPrompt: Boolean,
-    targets: List<CompassTarget>,
-    focusedTarget: CompassTarget?,
-    participants: List<ParticipantView>,
-    errorMessage: String?,
-    onSelectTarget: (String?) -> Unit,
-    onCopyCode: (String) -> Unit,
-    onShareCode: (String) -> Unit,
-    onTogglePause: () -> Unit,
-    onLeaveClick: () -> Unit,
+    uiState: StartExcursionUiState,
+    actions: ExcursionActions,
 ) {
+    val connectionPhase = uiState.connectionPhase
+    val isPaused = uiState.isPaused
+    val isSelfHost = uiState.isSelfHost
+    val targets = uiState.targets
+    val focusedTarget = uiState.focusedTarget
+    val participants = uiState.participants
+    val errorMessage = uiState.errorMessage
+
     var copied by rememberSaveable(excursion.joinCode) { mutableStateOf(false) }
+    var showHostControls by rememberSaveable(excursion.excursionId) { mutableStateOf(false) }
+
+    if (showHostControls && isSelfHost) {
+        ModalBottomSheet(
+            onDismissRequest = { showHostControls = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.host_controls_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                OutlinedButton(
+                    onClick = {
+                        actions.onRotateCode()
+                        showHostControls = false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.host_controls_rotate_code))
+                }
+                OutlinedButton(
+                    onClick = {
+                        actions.onExtendExcursion()
+                        showHostControls = false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.host_controls_extend))
+                }
+                Button(
+                    onClick = {
+                        actions.onEndExcursion()
+                        showHostControls = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.host_controls_end))
+                }
+                TextButton(
+                    onClick = { showHostControls = false },
+                    modifier = Modifier.align(Alignment.End),
+                ) {
+                    Text(stringResource(R.string.host_controls_close))
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -234,7 +282,7 @@ private fun ActiveExcursionCodeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            onCopyCode(excursion.formattedJoinCode)
+                            actions.onCopyCode(excursion.formattedJoinCode)
                             copied = true
                         },
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
@@ -242,7 +290,7 @@ private fun ActiveExcursionCodeScreen(
                         Text(if (copied) "Copied" else "Copy")
                     }
                     Button(
-                        onClick = { onShareCode(excursion.formattedJoinCode) },
+                        onClick = { actions.onShareCode(excursion.formattedJoinCode) },
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
                         Text("Share")
@@ -300,7 +348,7 @@ private fun ActiveExcursionCodeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
-                        onClick = onTogglePause,
+                        onClick = actions.onTogglePause,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -311,7 +359,7 @@ private fun ActiveExcursionCodeScreen(
             }
             Spacer(modifier = Modifier.weight(1f))
         } else {
-            if (showCalibrationPrompt) {
+            if (uiState.showCalibrationPrompt) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -329,10 +377,10 @@ private fun ActiveExcursionCodeScreen(
             }
             Spacer(modifier = Modifier.height(16.dp))
             CompassDial(
-                deviceHeadingDeg = deviceHeadingDeg,
+                deviceHeadingDeg = uiState.deviceHeadingDeg,
                 targets = targets,
                 focusedTarget = focusedTarget,
-                onSelectTarget = onSelectTarget,
+                onSelectTarget = actions.onSelectTarget,
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
@@ -354,7 +402,7 @@ private fun ActiveExcursionCodeScreen(
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 56.dp)
                             .alpha(if (target.isStale) 0.6f else 1f)
-                            .clickable { onSelectTarget(target.targetId) },
+                            .clickable { actions.onSelectTarget(target.targetId) },
                         colors = if (target.isFocused) {
                             CardDefaults.cardColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -400,14 +448,25 @@ private fun ActiveExcursionCodeScreen(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(16.dp))
+        if (isSelfHost) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { showHostControls = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+            ) {
+                Text(stringResource(R.string.host_controls_button))
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (!isPaused) {
                 OutlinedButton(
-                    onClick = onTogglePause,
+                    onClick = actions.onTogglePause,
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 56.dp),
@@ -416,7 +475,7 @@ private fun ActiveExcursionCodeScreen(
                 }
             }
             FilledTonalButton(
-                onClick = onLeaveClick,
+                onClick = actions.onLeaveClick,
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = 56.dp),

@@ -24,6 +24,7 @@ import dev.lodestar.shared.ReconnectingExcursionSocket
 import dev.lodestar.shared.ReconnectingSocketListener
 import dev.lodestar.shared.ServerEvent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,6 +122,12 @@ data class StartExcursionUiState(
 
     val showCalibrationPrompt: Boolean
         get() = needsCalibration && headingSource != HeadingSource.GPS_COURSE
+
+    val isSelfHost: Boolean
+        get() {
+            val selfId = activeExcursion?.participantId ?: return false
+            return participants.any { it.participantId == selfId && it.isHost }
+        }
 }
 
 class StartExcursionStateHolder(
@@ -148,6 +155,8 @@ class StartExcursionStateHolder(
     @Volatile
     private var activeConnection: ReconnectingExcursionSocket? = null
     private var activeConnectionCancelled: AtomicBoolean? = null
+    private val pauseSyncPending = AtomicBoolean(false)
+    private var hostActionJob: Job? = null
 
     fun onSelectMode(mode: EntryMode) {
         _uiState.update { it.copy(mode = mode, errorMessage = null) }
@@ -191,14 +200,87 @@ class StartExcursionStateHolder(
     }
 
     fun onLeaveExcursion() {
+        val leaving = _uiState.value.activeExcursion
         resetActiveExcursion(nextExcursion = null, errorMessage = null)
+        if (leaving != null) {
+            scope.launch {
+                client.leaveExcursion(leaving.excursionId, leaving.sessionToken)
+            }
+        }
+    }
+
+    fun onRotateJoinCode() = launchHostAction(
+        request = { excursion -> client.rotateJoinCode(excursion.excursionId, excursion.sessionToken) },
+        onSuccess = { excursion, newCode ->
+            _uiState.update { state ->
+                val current = state.activeExcursion
+                if (current == null || current.excursionId != excursion.excursionId) {
+                    return@update state
+                }
+                state.copy(
+                    activeExcursion = current.copy(
+                        joinCode = newCode,
+                        formattedJoinCode = JoinCodeFormatter.formatForDisplay(newCode),
+                    ),
+                    errorMessage = null,
+                )
+            }
+        },
+    )
+
+    fun onExtendExcursion() = launchHostAction(
+        request = { excursion -> client.extendExcursion(excursion.excursionId, excursion.sessionToken) },
+        onSuccess = { excursion, newExpiry ->
+            _uiState.update { state ->
+                val current = state.activeExcursion
+                if (current == null || current.excursionId != excursion.excursionId) {
+                    return@update state
+                }
+                state.copy(
+                    activeExcursion = current.copy(expiresAt = newExpiry),
+                    errorMessage = null,
+                )
+            }
+        },
+    )
+
+    fun onEndExcursion() = launchHostAction(
+        request = { excursion -> client.endExcursion(excursion.excursionId, excursion.sessionToken) },
+        onSuccess = { excursion, _ ->
+            if (_uiState.value.activeExcursion?.excursionId == excursion.excursionId) {
+                resetActiveExcursion(nextExcursion = null, errorMessage = null)
+            }
+        },
+    )
+
+    private fun <T> launchHostAction(
+        request: suspend (ActiveExcursion) -> LodestarOutcome<T>,
+        onSuccess: (ActiveExcursion, T) -> Unit,
+    ) {
+        val excursion = _uiState.value.activeExcursion ?: return
+        if (hostActionJob?.isActive == true) return
+        hostActionJob = scope.launch {
+            when (val outcome = request(excursion)) {
+                is LodestarOutcome.Success -> onSuccess(excursion, outcome.value)
+                is LodestarOutcome.Failure -> _uiState.update { state ->
+                    if (state.activeExcursion?.excursionId != excursion.excursionId) {
+                        state
+                    } else {
+                        state.copy(errorMessage = outcome.error.message)
+                    }
+                }
+            }
+        }
     }
 
     fun onTogglePause() {
-        var nextPaused = false
+        val current = _uiState.value
+        if (current.activeExcursion == null) return
+        val nextPaused = !current.isPaused
         _uiState.update { state ->
-            nextPaused = !state.isPaused
-            if (nextPaused) {
+            if (state.activeExcursion == null) {
+                state
+            } else if (nextPaused) {
                 state.copy(
                     isPaused = true,
                     positions = emptyMap(),
@@ -208,7 +290,8 @@ class StartExcursionStateHolder(
                 state.copy(isPaused = false)
             }
         }
-        activeConnection?.send(ClientEvent.SetPaused(paused = nextPaused))
+        val sent = activeConnection?.send(ClientEvent.SetPaused(paused = nextPaused)) == true
+        pauseSyncPending.set(!sent)
     }
 
     fun onNetworkAvailable() {
@@ -297,6 +380,9 @@ class StartExcursionStateHolder(
         errorMessage: String?,
     ) {
         closeActiveConnection()
+        pauseSyncPending.set(false)
+        hostActionJob?.cancel()
+        hostActionJob = null
         headingController.reset()
         cadence.reset()
         _uiState.update {
@@ -353,10 +439,13 @@ class StartExcursionStateHolder(
                     val nowMs = nowEpochMsProvider()
                     when (event) {
                         is ServerEvent.Snapshot -> {
-                            var shouldResyncPaused = false
+                            var needsResync = false
                             _uiState.update { state ->
-                                if (!isCurrent(state)) return@update state
-                                shouldResyncPaused = state.isPaused
+                                if (!isCurrent(state)) {
+                                    needsResync = false
+                                    return@update state
+                                }
+                                needsResync = pauseSyncPending.get() || state.isPaused
                                 state.copy(
                                     participants = event.participants,
                                     positions = if (state.isPaused) {
@@ -368,8 +457,18 @@ class StartExcursionStateHolder(
                                     errorMessage = null,
                                 )
                             }
-                            if (shouldResyncPaused) {
-                                activeConnection?.send(ClientEvent.SetPaused(paused = true))
+                            if (needsResync) {
+                                scope.launch {
+                                    if (cancelled.get()) return@launch
+                                    val latestState = _uiState.value
+                                    if (!isCurrent(latestState)) return@launch
+                                    val sent = activeConnection?.send(
+                                        ClientEvent.SetPaused(paused = latestState.isPaused),
+                                    ) == true
+                                    if (sent) {
+                                        pauseSyncPending.set(false)
+                                    }
+                                }
                             }
                         }
                         is ServerEvent.ParticipantJoined -> _uiState.update { state ->
@@ -378,6 +477,38 @@ class StartExcursionStateHolder(
                                 state
                             } else {
                                 state.copy(participants = state.participants + event.participant)
+                            }
+                        }
+                        is ServerEvent.ParticipantLeft -> _uiState.update { state ->
+                            if (!isCurrent(state)) return@update state
+                            state.copy(
+                                participants = state.participants.filterNot {
+                                    it.participantId == event.participantId
+                                },
+                                positions = state.positions - event.participantId,
+                                focusedTargetId = if (state.focusedTargetId == event.participantId) {
+                                    null
+                                } else {
+                                    state.focusedTargetId
+                                },
+                            )
+                        }
+                        is ServerEvent.HostChanged -> _uiState.update { state ->
+                            if (!isCurrent(state)) return@update state
+                            state.copy(
+                                participants = state.participants.map { p ->
+                                    p.copy(isHost = p.participantId == event.hostParticipantId)
+                                },
+                            )
+                        }
+                        is ServerEvent.ExcursionEnded -> {
+                            scope.launch {
+                                if (!cancelled.get()) {
+                                    resetActiveExcursion(
+                                        nextExcursion = null,
+                                        errorMessage = EXCURSION_ENDED_MESSAGE,
+                                    )
+                                }
                             }
                         }
                         is ServerEvent.PositionBroadcast -> _uiState.update { state ->
@@ -397,6 +528,9 @@ class StartExcursionStateHolder(
 
                 override fun onPhaseChanged(phase: ConnectionPhase) {
                     if (cancelled.get()) return
+                    if (phase == ConnectionPhase.RECONNECTING) {
+                        pauseSyncPending.set(true)
+                    }
                     _uiState.update { state ->
                         if (!isCurrent(state)) return@update state
                         state.copy(connectionPhase = phase)

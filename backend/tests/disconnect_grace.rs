@@ -143,7 +143,10 @@ async fn disconnected_participant_survives_grace_window_and_receives_snapshot_on
         .find(|p| p["target_id"] == host.participant_id.to_string())
         .expect("host position should be in reconnect snapshot");
     assert_eq!(host_pos_in_snap["lat"], 37.7850);
-    assert_eq!(host_pos_in_snap["server_received_at"], "2026-12-20T10:20:00Z");
+    assert_eq!(
+        host_pos_in_snap["server_received_at"],
+        "2026-12-20T10:20:00Z"
+    );
 }
 
 #[tokio::test]
@@ -220,6 +223,9 @@ async fn overlapping_reconnect_before_old_socket_closes_does_not_mark_participan
         .unwrap();
     let addr = spawn_server(store.clone()).await;
 
+    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let _ = next_json_frame(&mut host_ws).await;
+
     let mut old_ws = connect_ws(addr, &peer.excursion_id.to_string(), &peer.session_token).await;
     let _ = next_json_frame(&mut old_ws).await;
 
@@ -232,12 +238,13 @@ async fn overlapping_reconnect_before_old_socket_closes_does_not_mark_participan
     drop(old_ws);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // Advance 50 minutes while new_ws is still connected
+    // Advance 50 minutes while host_ws and new_ws are still connected
     clock.advance(SignedDuration::from_mins(50));
 
     // Peer is still connected and NOT evicted
-    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
-    let snap = next_json_frame(&mut host_ws).await;
+    let mut host_check_ws =
+        connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let snap = next_json_frame(&mut host_check_ws).await;
     assert_eq!(snap["participants"].as_array().unwrap().len(), 2);
 }
 
@@ -247,6 +254,8 @@ async fn expired_offline_participant_frees_slot_when_excursion_was_full() {
     let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
     let host = store.create_excursion("Host").unwrap();
     let addr = spawn_server(store.clone()).await;
+    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let _ = next_json_frame(&mut host_ws).await;
 
     // Fill Excursion to MAX_PARTICIPANTS (30 total)
     let mut first_peer = None;
@@ -266,7 +275,11 @@ async fn expired_offline_participant_frees_slot_when_excursion_was_full() {
 
     // Excursion is full -> 31st join fails
     assert!(store
-        .join_excursion(&host.join_code, "Overflow", store.rate_limit_key("10.0.1.1"))
+        .join_excursion(
+            &host.join_code,
+            "Overflow",
+            store.rate_limit_key("10.0.1.1")
+        )
         .is_err());
 
     // First peer connects then disconnects, and grace window expires

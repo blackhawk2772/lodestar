@@ -31,8 +31,10 @@ async fn main() {
 
     info!(%addr, trust_proxy_headers, "lodestar backend listening");
 
+    let store = ExcursionStore::new();
+    let reaper_handle = store.spawn_ttl_reaper(std::time::Duration::from_secs(60));
     let app = build_router_with_config(
-        ExcursionStore::new(),
+        store,
         HttpConfig {
             trust_proxy_headers,
         },
@@ -44,6 +46,7 @@ async fn main() {
     .with_graceful_shutdown(shutdown_signal())
     .await
     .expect("server exited with error");
+    reaper_handle.abort();
 }
 
 async fn shutdown_signal() {

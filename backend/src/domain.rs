@@ -15,6 +15,7 @@ const JOIN_CODE_LEN: usize = 6;
 const MAX_DISPLAY_NAME_CHARS: usize = 32;
 const MAX_PARTICIPANTS: usize = 30;
 const DEFAULT_EXCURSION_TTL_HOURS: i64 = 24;
+const MAX_EXTENDED_EXCURSION_TTL_HOURS: i64 = 72;
 const FAILED_JOIN_WINDOW_SECS: i64 = 60;
 const MAX_FAILED_JOINS_PER_WINDOW: usize = 5;
 const POSITION_TTL_SECS: i64 = 3_600;
@@ -44,6 +45,7 @@ pub enum DomainError {
     ExcursionFull,
     RateLimited,
     Unauthorized,
+    Forbidden,
 }
 
 impl DomainError {
@@ -55,8 +57,16 @@ impl DomainError {
             DomainError::ExcursionFull => "excursion_full",
             DomainError::RateLimited => "rate_limited",
             DomainError::Unauthorized => "unauthorized",
+            DomainError::Forbidden => "forbidden",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReapSummary {
+    pub expired_excursions: usize,
+    pub expired_participants: usize,
+    pub expired_positions: usize,
 }
 
 #[derive(Clone)]
@@ -244,6 +254,18 @@ pub enum ServerEvent {
         v: u8,
         participant: ParticipantView,
     },
+    ParticipantLeft {
+        v: u8,
+        participant_id: Uuid,
+    },
+    HostChanged {
+        v: u8,
+        host_participant_id: Uuid,
+    },
+    ExcursionEnded {
+        v: u8,
+        excursion_id: Uuid,
+    },
     PositionBroadcast {
         v: u8,
         position: PositionView,
@@ -378,13 +400,28 @@ impl WsConnectionHandle {
         loop {
             match self.rx.recv().await {
                 Ok(ev) => {
+                    if matches!(ev, ServerEvent::ExcursionEnded { .. }) {
+                        return Some(ev);
+                    }
+                    if let ServerEvent::ParticipantLeft { participant_id, .. } = &ev {
+                        if *participant_id == self.participant_id {
+                            return None;
+                        }
+                    }
                     if should_skip_self_event(&ev, self.participant_id) {
                         continue;
                     }
-                    if matches!(ev, ServerEvent::PositionBroadcast { .. })
-                        && self.store.is_paused(self.excursion_id, self.participant_id)
+                    match self
+                        .store
+                        .participant_membership(self.excursion_id, self.participant_id)
                     {
-                        continue;
+                        MembershipState::Removed => return None,
+                        MembershipState::Paused
+                            if matches!(ev, ServerEvent::PositionBroadcast { .. }) =>
+                        {
+                            continue;
+                        }
+                        _ => {}
                     }
                     return Some(ev);
                 }
@@ -416,6 +453,13 @@ fn should_skip_self_event(event: &ServerEvent, self_id: Uuid) -> bool {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MembershipState {
+    Active,
+    Paused,
+    Removed,
+}
+
 struct ParticipantRecord {
     id: Uuid,
     display_name: String,
@@ -444,6 +488,7 @@ impl ParticipantRecord {
 
 struct ExcursionRecord {
     id: Uuid,
+    join_code: String,
     host_participant_id: Uuid,
     expires_at: Timestamp,
     participants: HashMap<Uuid, ParticipantRecord>,
@@ -527,7 +572,7 @@ impl ExcursionStore {
             is_paused: false,
             joined_at: now,
             active_connections: 0,
-            disconnected_at: None,
+            disconnected_at: Some(now),
             position_update_timestamps: Vec::new(),
         };
 
@@ -538,6 +583,7 @@ impl ExcursionStore {
 
         let record = ExcursionRecord {
             id: excursion_id,
+            join_code: join_code.clone(),
             host_participant_id: participant_id,
             expires_at,
             participants,
@@ -586,11 +632,7 @@ impl ExcursionStore {
             return Err(DomainError::ExcursionNotFound);
         };
 
-        let is_expired = match store.excursions.get(&excursion_id) {
-            Some(excursion) => now >= excursion.expires_at,
-            None => true,
-        };
-        if is_expired {
+        if evict_if_empty_or_expired(&mut store, excursion_id, now) {
             record_failed_join(&mut store.failed_joins, client_key, now);
             return Err(DomainError::ExcursionNotFound);
         }
@@ -599,8 +641,6 @@ impl ExcursionStore {
             .excursions
             .get_mut(&excursion_id)
             .expect("excursion checked above");
-
-        prune_expired_participants(excursion, now);
 
         if excursion.participants.len() >= MAX_PARTICIPANTS {
             return Err(DomainError::ExcursionFull);
@@ -616,7 +656,7 @@ impl ExcursionStore {
             is_paused: false,
             joined_at: now,
             active_connections: 0,
-            disconnected_at: None,
+            disconnected_at: Some(now),
             position_update_timestamps: Vec::new(),
         };
         excursion.participants.insert(participant_id, participant);
@@ -647,16 +687,14 @@ impl ExcursionStore {
         let now = self.clock.now();
 
         let mut store = self.inner.write().expect("excursion store lock poisoned");
-        let excursion = store
-            .excursions
-            .get_mut(&excursion_id)
-            .ok_or(DomainError::ExcursionNotFound)?;
-
-        if now >= excursion.expires_at {
+        if evict_if_empty_or_expired(&mut store, excursion_id, now) {
             return Err(DomainError::ExcursionNotFound);
         }
 
-        prune_expired_participants(excursion, now);
+        let excursion = store
+            .excursions
+            .get_mut(&excursion_id)
+            .expect("excursion checked above");
 
         let self_participant = excursion
             .participants
@@ -712,6 +750,8 @@ impl ExcursionStore {
             return Err(DomainError::ExcursionNotFound);
         }
 
+        reconcile_expired_participants(excursion, now);
+
         let participant = excursion
             .participants
             .get_mut(&participant_id)
@@ -730,15 +770,18 @@ impl ExcursionStore {
         Ok(())
     }
 
-    fn is_paused(&self, excursion_id: Uuid, participant_id: Uuid) -> bool {
+    fn participant_membership(&self, excursion_id: Uuid, participant_id: Uuid) -> MembershipState {
         let Ok(store) = self.inner.read() else {
-            return false;
+            return MembershipState::Removed;
         };
-        store
-            .excursions
-            .get(&excursion_id)
-            .and_then(|e| e.participants.get(&participant_id))
-            .is_some_and(|p| p.is_paused)
+        let Some(excursion) = store.excursions.get(&excursion_id) else {
+            return MembershipState::Removed;
+        };
+        match excursion.participants.get(&participant_id) {
+            None => MembershipState::Removed,
+            Some(p) if p.is_paused => MembershipState::Paused,
+            Some(_) => MembershipState::Active,
+        }
     }
 
     fn set_paused(
@@ -757,6 +800,8 @@ impl ExcursionStore {
         if now >= excursion.expires_at {
             return Err(DomainError::ExcursionNotFound);
         }
+
+        reconcile_expired_participants(excursion, now);
 
         let participant = excursion
             .participants
@@ -819,6 +864,187 @@ impl ExcursionStore {
         Ok(())
     }
 
+    pub fn rotate_join_code(
+        &self,
+        excursion_id: Uuid,
+        session_token: &str,
+    ) -> Result<String, DomainError> {
+        let provided_hash: [u8; 32] = Sha256::digest(session_token.as_bytes()).into();
+        let now = self.clock.now();
+
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let old_code = {
+            let (excursion, _) =
+                authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, true)?;
+            excursion.join_code.clone()
+        };
+
+        let new_code = generate_unique_join_code(&store.join_code_index);
+        store.join_code_index.remove(&old_code);
+        store.join_code_index.insert(new_code.clone(), excursion_id);
+        if let Some(excursion) = store.excursions.get_mut(&excursion_id) {
+            excursion.join_code = new_code.clone();
+        }
+        Ok(new_code)
+    }
+
+    pub fn extend_excursion(
+        &self,
+        excursion_id: Uuid,
+        session_token: &str,
+    ) -> Result<Timestamp, DomainError> {
+        let provided_hash: [u8; 32] = Sha256::digest(session_token.as_bytes()).into();
+        let now = self.clock.now();
+
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let (excursion, _) =
+            authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, true)?;
+
+        let max_expires_at = now
+            .checked_add(SignedDuration::from_hours(MAX_EXTENDED_EXCURSION_TTL_HOURS))
+            .expect("valid max expiry timestamp");
+        let proposed = excursion
+            .expires_at
+            .checked_add(SignedDuration::from_hours(DEFAULT_EXCURSION_TTL_HOURS))
+            .expect("valid extended expiry timestamp");
+        excursion.expires_at = proposed.min(max_expires_at);
+        Ok(excursion.expires_at)
+    }
+
+    pub fn end_excursion(
+        &self,
+        excursion_id: Uuid,
+        session_token: &str,
+    ) -> Result<(), DomainError> {
+        let provided_hash: [u8; 32] = Sha256::digest(session_token.as_bytes()).into();
+        let now = self.clock.now();
+
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let join_code = {
+            let (excursion, _) =
+                authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, true)?;
+            let _ = excursion
+                .tx
+                .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
+            excursion.join_code.clone()
+        };
+
+        store.join_code_index.remove(&join_code);
+        store.excursions.remove(&excursion_id);
+        Ok(())
+    }
+
+    pub fn leave_excursion(
+        &self,
+        excursion_id: Uuid,
+        session_token: &str,
+    ) -> Result<(), DomainError> {
+        let provided_hash: [u8; 32] = Sha256::digest(session_token.as_bytes()).into();
+        let now = self.clock.now();
+
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let remove_join_code = {
+            let (excursion, caller) =
+                authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, false)?;
+            excursion.participants.remove(&caller);
+            excursion.positions.remove(&caller);
+
+            let _ = excursion.tx.send(ServerEvent::ParticipantLeft {
+                v: 1,
+                participant_id: caller,
+            });
+
+            if excursion.participants.is_empty() {
+                Some(excursion.join_code.clone())
+            } else {
+                if excursion.host_participant_id == caller {
+                    promote_earliest_host(excursion);
+                }
+                None
+            }
+        };
+
+        if let Some(code) = remove_join_code {
+            store.join_code_index.remove(&code);
+            store.excursions.remove(&excursion_id);
+        }
+        Ok(())
+    }
+
+    pub fn reap_expired(&self) -> ReapSummary {
+        let now = self.clock.now();
+        let position_cutoff = now
+            .checked_sub(SignedDuration::from_secs(POSITION_TTL_SECS))
+            .expect("valid position cutoff");
+        let failed_join_cutoff = now
+            .checked_sub(SignedDuration::from_secs(FAILED_JOIN_WINDOW_SECS))
+            .expect("valid failed join cutoff");
+
+        let mut store = self.inner.write().expect("excursion store lock poisoned");
+        let mut summary = ReapSummary::default();
+
+        let mut excursions_to_remove: Vec<(Uuid, String)> = Vec::new();
+        for (&excursion_id, excursion) in store.excursions.iter_mut() {
+            if now >= excursion.expires_at {
+                let _ = excursion
+                    .tx
+                    .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
+                excursions_to_remove.push((excursion_id, excursion.join_code.clone()));
+                summary.expired_excursions += 1;
+                continue;
+            }
+
+            summary.expired_participants += reconcile_expired_participants(excursion, now);
+
+            if excursion.participants.is_empty() {
+                excursions_to_remove.push((excursion_id, excursion.join_code.clone()));
+                summary.expired_excursions += 1;
+                continue;
+            }
+
+            let before_pos = excursion.positions.len();
+            excursion
+                .positions
+                .retain(|_, pos| pos.server_received_at > position_cutoff);
+            summary.expired_positions += before_pos - excursion.positions.len();
+        }
+
+        for (excursion_id, join_code) in excursions_to_remove {
+            store.excursions.remove(&excursion_id);
+            store.join_code_index.remove(&join_code);
+        }
+
+        store.failed_joins.retain(|_, entries| {
+            entries.retain(|ts| *ts > failed_join_cutoff);
+            !entries.is_empty()
+        });
+
+        summary
+    }
+
+    pub fn spawn_ttl_reaper(&self, interval: std::time::Duration) -> tokio::task::JoinHandle<()> {
+        let store = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let summary = store.reap_expired();
+                if summary.expired_excursions > 0
+                    || summary.expired_participants > 0
+                    || summary.expired_positions > 0
+                {
+                    tracing::debug!(
+                        expired_excursions = summary.expired_excursions,
+                        expired_participants = summary.expired_participants,
+                        expired_positions = summary.expired_positions,
+                        "reaped expired in-memory state"
+                    );
+                }
+            }
+        })
+    }
+
     fn build_snapshot(&self, excursion_id: Uuid, self_participant_id: Uuid) -> Option<ServerEvent> {
         let now = self.clock.now();
         let store = self.inner.read().expect("excursion store lock poisoned");
@@ -831,14 +1057,106 @@ impl ExcursionStore {
     }
 }
 
-fn prune_expired_participants(excursion: &mut ExcursionRecord, now: Timestamp) {
+fn evict_if_empty_or_expired(store: &mut StoreInner, excursion_id: Uuid, now: Timestamp) -> bool {
+    let should_evict = match store.excursions.get_mut(&excursion_id) {
+        None => return true,
+        Some(excursion) => {
+            if now >= excursion.expires_at {
+                let _ = excursion
+                    .tx
+                    .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
+                true
+            } else {
+                reconcile_expired_participants(excursion, now);
+                excursion.participants.is_empty()
+            }
+        }
+    };
+    if should_evict {
+        if let Some(removed) = store.excursions.remove(&excursion_id) {
+            store.join_code_index.remove(&removed.join_code);
+        }
+    }
+    should_evict
+}
+
+fn authorize_excursion_mut<'a>(
+    store: &'a mut StoreInner,
+    excursion_id: Uuid,
+    provided_hash: &[u8; 32],
+    now: Timestamp,
+    require_host: bool,
+) -> Result<(&'a mut ExcursionRecord, Uuid), DomainError> {
+    if evict_if_empty_or_expired(store, excursion_id, now) {
+        return Err(DomainError::ExcursionNotFound);
+    }
+
+    let excursion = store
+        .excursions
+        .get_mut(&excursion_id)
+        .expect("excursion verified above");
+    let caller = authenticate_participant(excursion, provided_hash)?;
+    if require_host && caller != excursion.host_participant_id {
+        return Err(DomainError::Forbidden);
+    }
+    Ok((excursion, caller))
+}
+
+fn authenticate_participant(
+    excursion: &ExcursionRecord,
+    provided_hash: &[u8; 32],
+) -> Result<Uuid, DomainError> {
     excursion
         .participants
-        .retain(|_, p| !p.is_grace_expired(now));
+        .values()
+        .find(|p| constant_time_eq(&p.token_hash, provided_hash))
+        .map(|p| p.id)
+        .ok_or(DomainError::Unauthorized)
+}
+
+fn promote_earliest_host(excursion: &mut ExcursionRecord) {
+    if let Some(new_host_id) = excursion
+        .participants
+        .values()
+        .min_by_key(|p| (p.joined_at, p.id))
+        .map(|p| p.id)
+    {
+        excursion.host_participant_id = new_host_id;
+        let _ = excursion.tx.send(ServerEvent::HostChanged {
+            v: 1,
+            host_participant_id: new_host_id,
+        });
+    }
+}
+
+/// Evicts grace-expired Participants and their Positions, broadcasts `ParticipantLeft`,
+/// and auto-promotes the earliest remaining Participant to Host if the Host was evicted.
+fn reconcile_expired_participants(excursion: &mut ExcursionRecord, now: Timestamp) -> usize {
+    let expired: Vec<Uuid> = excursion
+        .participants
+        .iter()
+        .filter(|(_, p)| p.is_grace_expired(now))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in &expired {
+        excursion.participants.remove(id);
+        excursion.positions.remove(id);
+        let _ = excursion.tx.send(ServerEvent::ParticipantLeft {
+            v: 1,
+            participant_id: *id,
+        });
+    }
     excursion.positions.retain(|target_id, pos| {
-        pos.target_kind != TargetKind::Participant
-            || excursion.participants.contains_key(target_id)
+        pos.target_kind != TargetKind::Participant || excursion.participants.contains_key(target_id)
     });
+    if !excursion.participants.is_empty()
+        && !excursion
+            .participants
+            .contains_key(&excursion.host_participant_id)
+    {
+        promote_earliest_host(excursion);
+    }
+    expired.len()
 }
 
 fn snapshot_for_excursion(
