@@ -281,4 +281,21 @@ class LodestarClientTest {
         assertFalse(broadcast.position.toString().contains("37.7749"))
         assertTrue(broadcast.position.toString().contains("[REDACTED]"))
     }
+
+    @Test
+    fun setPausedEventEncodesVersionAndPausedFlag() {
+        val pausedJson = LodestarJson.encodeToString(
+            ClientEvent.serializer(),
+            ClientEvent.SetPaused(paused = true),
+        )
+        assertTrue(pausedJson.contains(""""type":"set_paused""""))
+        assertTrue(pausedJson.contains(""""v":1"""))
+        assertTrue(pausedJson.contains(""""paused":true"""))
+
+        val resumedJson = LodestarJson.encodeToString(
+            ClientEvent.serializer(),
+            ClientEvent.SetPaused(paused = false),
+        )
+        assertTrue(resumedJson.contains(""""paused":false"""))
+    }
 }

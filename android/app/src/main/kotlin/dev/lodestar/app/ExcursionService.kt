@@ -160,10 +160,14 @@ class ExcursionService : Service() {
         if (cadenceJob == null) {
             cadenceJob = serviceScope.launch {
                 ExcursionRuntime.stateHolder.uiState
-                    .map { it.gpsRequestProfile }
+                    .map { it.isPaused to it.gpsRequestProfile }
                     .distinctUntilChanged()
-                    .collect { profile ->
-                        sensorController.updateLocationProfile(profile)
+                    .collect { (paused, profile) ->
+                        if (paused) {
+                            sensorController.stop()
+                        } else {
+                            sensorController.start(profile = profile)
+                        }
                     }
             }
         }

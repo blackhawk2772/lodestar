@@ -588,6 +588,7 @@ class StartExcursionStateHolderTest {
         // Pausing suppresses outbound updates even after 60s
         holder.onTogglePause()
         assertTrue(holder.uiState.value.isPaused)
+        assertEquals(ClientEvent.SetPaused(paused = true), sockets.sentEvents.last())
         holder.onSensorEvent(
             DeviceSensorEvent.PositionFix(
                 position = GeoPoint(37.7800, -122.4194),
@@ -596,6 +597,103 @@ class StartExcursionStateHolderTest {
                 elapsedRealtimeMs = 120_000L,
             ),
         )
-        assertEquals(1, sockets.sentEvents.size)
+        assertEquals(2, sockets.sentEvents.size)
+    }
+
+    @Test
+    fun reciprocalPauseHidesTargetsClearsCachedPositionsAndResumesOnSnapshot() = runTest {
+        val client = LodestarClient {
+            HttpResult(
+                statusCode = 201,
+                body = """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-1","expires_at":"2026-12-20T20:00:00Z"}""",
+            )
+        }
+        val sockets = FakeSocketFactory()
+        val holder = StartExcursionStateHolder(
+            client = client,
+            socketFactory = sockets,
+            scope = this,
+        )
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        advanceUntilIdle()
+
+        val listener = sockets.lastListener!!
+        listener.onEvent(
+            ServerEvent.Snapshot(
+                excursionId = "exc-1",
+                selfParticipantId = "p-self",
+                participants = listOf(
+                    ParticipantView("p-self", "Alex", isHost = true),
+                    ParticipantView("p-peer", "Sam", isHost = false),
+                ),
+                positions = listOf(
+                    PositionView(
+                        targetId = "p-peer",
+                        targetKind = TargetKind.PARTICIPANT,
+                        lat = 37.78,
+                        lng = -122.41,
+                        recordedAt = "2026-12-20T10:00:00Z",
+                        serverReceivedAt = "2026-12-20T10:00:00Z",
+                    ),
+                ),
+            ),
+        )
+        holder.onSelectTarget("p-peer")
+        assertEquals(1, holder.uiState.value.targets.size)
+        assertNotNull(holder.uiState.value.focusedTarget)
+
+        // Pause sharing -> sends SetPaused(true), hides targets, clears cached peer positions and focus
+        holder.onTogglePause()
+        assertTrue(holder.uiState.value.isPaused)
+        assertEquals(ClientEvent.SetPaused(paused = true), sockets.sentEvents.last())
+        assertTrue(holder.uiState.value.targets.isEmpty())
+        assertTrue(holder.uiState.value.positions.isEmpty())
+        assertNull(holder.uiState.value.focusedTarget)
+
+        // Any in-flight PositionBroadcast received while paused is ignored
+        listener.onEvent(
+            ServerEvent.PositionBroadcast(
+                position = PositionView(
+                    targetId = "p-peer",
+                    targetKind = TargetKind.PARTICIPANT,
+                    lat = 37.79,
+                    lng = -122.40,
+                    recordedAt = "2026-12-20T10:00:05Z",
+                    serverReceivedAt = "2026-12-20T10:00:05Z",
+                ),
+            ),
+        )
+        assertTrue(holder.uiState.value.targets.isEmpty())
+        assertTrue(holder.uiState.value.positions.isEmpty())
+
+        // Resume sharing -> sends SetPaused(false) and fresh Snapshot repopulates targets
+        holder.onTogglePause()
+        assertFalse(holder.uiState.value.isPaused)
+        assertEquals(ClientEvent.SetPaused(paused = false), sockets.sentEvents.last())
+
+        listener.onEvent(
+            ServerEvent.Snapshot(
+                excursionId = "exc-1",
+                selfParticipantId = "p-self",
+                participants = listOf(
+                    ParticipantView("p-self", "Alex", isHost = true),
+                    ParticipantView("p-peer", "Sam", isHost = false),
+                ),
+                positions = listOf(
+                    PositionView(
+                        targetId = "p-peer",
+                        targetKind = TargetKind.PARTICIPANT,
+                        lat = 37.79,
+                        lng = -122.40,
+                        recordedAt = "2026-12-20T10:00:05Z",
+                        serverReceivedAt = "2026-12-20T10:00:05Z",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(1, holder.uiState.value.targets.size)
+        assertEquals(1, holder.uiState.value.positions.size)
     }
 }

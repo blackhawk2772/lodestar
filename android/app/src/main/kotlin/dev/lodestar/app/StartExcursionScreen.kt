@@ -44,6 +44,7 @@ fun LodestarStartFlow(
     onDisplayNameChange: (String) -> Unit,
     onJoinCodeChange: (String) -> Unit,
     onSubmitClick: () -> Unit,
+    onTogglePause: () -> Unit,
     onLeaveClick: () -> Unit,
     onSelectTarget: (String?) -> Unit,
     onCopyCode: (String) -> Unit,
@@ -67,6 +68,7 @@ fun LodestarStartFlow(
         ActiveExcursionCodeScreen(
             excursion = activeExcursion,
             connectionPhase = uiState.connectionPhase,
+            isPaused = uiState.isPaused,
             deviceHeadingDeg = uiState.deviceHeadingDeg,
             showCalibrationPrompt = uiState.showCalibrationPrompt,
             targets = uiState.targets,
@@ -76,6 +78,7 @@ fun LodestarStartFlow(
             onSelectTarget = onSelectTarget,
             onCopyCode = onCopyCode,
             onShareCode = onShareCode,
+            onTogglePause = onTogglePause,
             onLeaveClick = onLeaveClick,
         )
     }
@@ -187,6 +190,7 @@ private fun ExcursionEntryScreen(
 private fun ActiveExcursionCodeScreen(
     excursion: ActiveExcursion,
     connectionPhase: ConnectionPhase,
+    isPaused: Boolean,
     deviceHeadingDeg: Double,
     showCalibrationPrompt: Boolean,
     targets: List<CompassTarget>,
@@ -196,6 +200,7 @@ private fun ActiveExcursionCodeScreen(
     onSelectTarget: (String?) -> Unit,
     onCopyCode: (String) -> Unit,
     onShareCode: (String) -> Unit,
+    onTogglePause: () -> Unit,
     onLeaveClick: () -> Unit,
 ) {
     var copied by rememberSaveable(excursion.joinCode) { mutableStateOf(false) }
@@ -269,102 +274,155 @@ private fun ActiveExcursionCodeScreen(
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        if (showCalibrationPrompt) {
-            Spacer(modifier = Modifier.height(8.dp))
+        if (isPaused) {
+            Spacer(modifier = Modifier.height(24.dp))
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 ),
             ) {
-                Text(
-                    text = stringResource(R.string.compass_calibration_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        CompassDial(
-            deviceHeadingDeg = deviceHeadingDeg,
-            targets = targets,
-            focusedTarget = focusedTarget,
-            onSelectTarget = onSelectTarget,
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Targets (${targets.size}) · Participants (${participants.size})",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(targets, key = { it.targetId }) { target ->
-                Card(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
-                        .alpha(if (target.isStale) 0.6f else 1f)
-                        .clickable { onSelectTarget(target.targetId) },
-                    colors = if (target.isFocused) {
-                        CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        )
-                    } else {
-                        CardDefaults.cardColors()
-                    },
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
+                    Text(
+                        text = stringResource(R.string.sharing_paused_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = stringResource(R.string.sharing_paused_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = onTogglePause,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Column {
-                            Text(
-                                text = target.displayName,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
+                        Text(stringResource(R.string.sharing_paused_resume))
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+        } else {
+            if (showCalibrationPrompt) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(R.string.compass_calibration_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            CompassDial(
+                deviceHeadingDeg = deviceHeadingDeg,
+                targets = targets,
+                focusedTarget = focusedTarget,
+                onSelectTarget = onSelectTarget,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Targets (${targets.size}) · Participants (${participants.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(targets, key = { it.targetId }) { target ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                            .alpha(if (target.isStale) 0.6f else 1f)
+                            .clickable { onSelectTarget(target.targetId) },
+                        colors = if (target.isFocused) {
+                            CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
                             )
-                            Text(
-                                text = target.formattedSummary(waitingLabel = "Waiting for Position"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (target.isFocused) {
-                            Text(
-                                text = "Focused",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        } else if (target.isHost) {
-                            Text(
-                                text = "Host",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
+                        } else {
+                            CardDefaults.cardColors()
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text(
+                                    text = target.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = target.formattedSummary(waitingLabel = "Waiting for Position"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (target.isFocused) {
+                                Text(
+                                    text = "Focused",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else if (target.isHost) {
+                                Text(
+                                    text = "Host",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
-        FilledTonalButton(
-            onClick = onLeaveClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 56.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Leave Excursion")
+            if (!isPaused) {
+                OutlinedButton(
+                    onClick = onTogglePause,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 56.dp),
+                ) {
+                    Text(stringResource(R.string.sharing_pause_button))
+                }
+            }
+            FilledTonalButton(
+                onClick = onLeaveClick,
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 56.dp),
+            ) {
+                Text("Leave Excursion")
+            }
         }
     }
 }
