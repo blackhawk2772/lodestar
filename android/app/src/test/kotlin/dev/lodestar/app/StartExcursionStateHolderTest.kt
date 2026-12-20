@@ -777,4 +777,80 @@ class StartExcursionStateHolderTest {
         assertTrue(paths.contains("/v1/excursions/exc-1/rotate-code"))
         assertTrue(paths.contains("/v1/excursions/exc-1/extend"))
     }
+
+    @Test
+    fun offlineResumeResyncsSetPausedFalseOnReconnectAndEndAndLeaveCallEndpoints() = runTest {
+        val paths = mutableListOf<String>()
+        var failRotateWith403 = false
+        val client = LodestarClient { req ->
+            paths += req.path
+            when (req.path) {
+                "/v1/excursions" -> HttpResult(
+                    statusCode = 201,
+                    body = """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-self","expires_at":"2026-12-21T12:00:00Z"}""",
+                )
+                "/v1/excursions/exc-1/rotate-code" -> if (failRotateWith403) {
+                    HttpResult(403, """{"error":"only the Host can perform this action"}""")
+                } else {
+                    HttpResult(200, """{"join_code":"R4T8VN"}""")
+                }
+                "/v1/excursions/exc-1/end" -> HttpResult(204, "")
+                "/v1/excursions/exc-1/leave" -> HttpResult(204, "")
+                else -> HttpResult(404, """{"error":"not found"}""")
+            }
+        }
+        val sockets = FakeSocketFactory()
+        val holder = StartExcursionStateHolder(
+            client = client,
+            socketFactory = sockets,
+            scope = this,
+        )
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        advanceUntilIdle()
+
+        // Pause while connected
+        holder.onTogglePause()
+        assertEquals(ClientEvent.SetPaused(paused = true), sockets.sentEvents.last())
+
+        // Simulate transient disconnect, then user taps Resume while offline
+        sockets.lastListener!!.onFailure(LodestarError.NetworkError("dead zone"))
+        holder.onTogglePause()
+        assertFalse(holder.uiState.value.isPaused)
+
+        // Advance past 1s reconnect backoff; server sends empty Snapshot (still paused server-side)
+        testScheduler.advanceTimeBy(1_500L)
+        testScheduler.runCurrent()
+        sockets.lastListener!!.onEvent(
+            ServerEvent.Snapshot(
+                excursionId = "exc-1",
+                selfParticipantId = "p-self",
+                participants = listOf(ParticipantView("p-self", "Alex", isHost = true)),
+                positions = emptyList(),
+            ),
+        )
+        // Client must resync SetPaused(false) so server unpauses and pushes a fresh Snapshot!
+        assertEquals(ClientEvent.SetPaused(paused = false), sockets.sentEvents.last())
+
+        // Verify 403 Forbidden error surfaces cleanly on rotate-code
+        failRotateWith403 = true
+        holder.onRotateJoinCode()
+        advanceUntilIdle()
+        assertEquals("only the Host can perform this action", holder.uiState.value.errorMessage)
+
+        // Verify onEndExcursion calls /end and clears Excursion
+        holder.onEndExcursion()
+        advanceUntilIdle()
+        assertNull(holder.uiState.value.activeExcursion)
+        assertTrue(paths.contains("/v1/excursions/exc-1/end"))
+
+        // Start again and verify onLeaveExcursion calls /leave
+        holder.onStartExcursion()
+        advanceUntilIdle()
+        holder.onLeaveExcursion()
+        advanceUntilIdle()
+        assertNull(holder.uiState.value.activeExcursion)
+        assertTrue(paths.contains("/v1/excursions/exc-1/leave"))
+    }
 }

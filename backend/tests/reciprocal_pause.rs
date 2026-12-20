@@ -263,3 +263,68 @@ async fn paused_participant_reconnecting_receives_snapshot_without_peer_position
         "paused participant must not receive peer positions on reconnect snapshot"
     );
 }
+
+#[tokio::test]
+async fn paused_participant_receives_lifecycle_events_and_resume_omits_expired_positions() {
+    let clock = FakeClock::new("2026-12-20T11:00:00Z".parse().unwrap());
+    let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
+    let host = store.create_excursion("Alex").unwrap();
+    let peer = store
+        .join_excursion(&host.join_code, "Sam", store.rate_limit_key("127.0.0.1"))
+        .unwrap();
+    let addr = spawn_server(store.clone()).await;
+
+    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let mut peer_ws = connect_ws(addr, &peer.excursion_id.to_string(), &peer.session_token).await;
+    let _ = next_json_frame(&mut host_ws).await;
+    let _ = next_json_frame(&mut peer_ws).await;
+
+    // Peer pauses
+    peer_ws
+        .send(Message::Text(
+            json!({ "v": 1, "type": "set_paused", "paused": true })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Host sends a Position (suppressed to paused Peer)
+    host_ws
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "position_update",
+                "lat": 37.7749,
+                "lng": -122.4194,
+                "recorded_at": "2026-12-20T11:00:01Z"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert_no_frame(&mut peer_ws, Duration::from_millis(120)).await;
+
+    // Lifecycle event (ParticipantJoined) still arrives while paused
+    let _late = store
+        .join_excursion(&host.join_code, "Riley", store.rate_limit_key("127.0.0.2"))
+        .unwrap();
+    let joined_ev = next_json_frame(&mut peer_ws).await;
+    assert_eq!(joined_ev["type"], "participant_joined");
+
+    // Advance past Position TTL (61m) while both stay connected -> resume Snapshot omits expired Position
+    clock.advance(jiff::SignedDuration::from_mins(61));
+    peer_ws
+        .send(Message::Text(
+            json!({ "v": 1, "type": "set_paused", "paused": false })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let resumed_snap = next_json_frame(&mut peer_ws).await;
+    assert_eq!(resumed_snap["type"], "snapshot");
+    assert_eq!(resumed_snap["positions"].as_array().unwrap().len(), 0);
+}

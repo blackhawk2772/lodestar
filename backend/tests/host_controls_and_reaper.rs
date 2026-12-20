@@ -352,9 +352,151 @@ async fn ttl_reaper_evicts_expired_positions_participants_and_excursions_determi
     assert_eq!(summary2.expired_positions, 1);
     assert_eq!(summary2.expired_excursions, 0);
 
-    // Advance 24h -> reaper evicts expired Excursion from RAM
+    // Advance 24h -> reaper evicts expired Excursion from RAM and broadcasts ExcursionEnded
     clock.advance(SignedDuration::from_hours(24));
     let summary3 = store.reap_expired();
     assert_eq!(summary3.expired_excursions, 1);
+    assert_eq!(store.excursion_counts().0, 0);
+    let ended = next_json_frame(&mut host_ws).await;
+    assert_eq!(ended["type"], "excursion_ended");
+    assert_eq!(ended["excursion_id"], host.excursion_id.to_string());
+}
+
+#[tokio::test]
+async fn leave_with_open_websocket_closes_socket_and_stops_position_broadcasts() {
+    let clock = FakeClock::new("2026-12-20T12:00:00Z".parse().unwrap());
+    let store = ExcursionStore::with_clock(Arc::new(clock));
+    let app = build_router(store.clone());
+    let host = store.create_excursion("Alex").unwrap();
+    let peer = store
+        .join_excursion(&host.join_code, "Sam", store.rate_limit_key("10.0.0.1"))
+        .unwrap();
+    let addr = spawn_server(store).await;
+
+    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let mut peer_ws = connect_ws(addr, &peer.excursion_id.to_string(), &peer.session_token).await;
+    let _ = next_json_frame(&mut host_ws).await;
+    let _ = next_json_frame(&mut peer_ws).await;
+
+    // Peer calls /leave while keeping peer_ws open
+    let (status, _) = post_authed(
+        &app,
+        &format!("/v1/excursions/{}/leave", host.excursion_id),
+        &peer.session_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Host sends a live Position update after Peer left
+    host_ws
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "position_update",
+                "lat": 37.7749,
+                "lng": -122.4194,
+                "recorded_at": "2026-12-20T12:00:05Z"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    // Departed peer's open socket must close and NEVER receive Host's PositionBroadcast
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), peer_ws.next()).await {
+            Ok(Some(Ok(Message::Text(txt)))) => {
+                panic!("departed participant must not receive text frame: {txt}");
+            }
+            Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+            Ok(Some(Ok(_))) => continue,
+            other => panic!("unexpected ws state after leave: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn eager_pruning_promotes_host_and_evicts_empty_excursion_and_extend_clamps_72h() {
+    let clock = FakeClock::new("2026-12-20T12:00:00Z".parse().unwrap());
+    let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
+    let app = build_router(store.clone());
+    let host = store.create_excursion("Alex").unwrap();
+    clock.advance(SignedDuration::from_mins(1));
+    let peer = store
+        .join_excursion(&host.join_code, "Sam", store.rate_limit_key("10.0.0.1"))
+        .unwrap();
+    let addr = spawn_server(store.clone()).await;
+
+    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
+    let mut peer_ws = connect_ws(addr, &peer.excursion_id.to_string(), &peer.session_token).await;
+    let _ = next_json_frame(&mut host_ws).await;
+    let _ = next_json_frame(&mut peer_ws).await;
+
+    // Multiple extends clamp at now + 72h
+    for _ in 0..5 {
+        let (st, _) = post_authed(
+            &app,
+            &format!("/v1/excursions/{}/extend", host.excursion_id),
+            &host.session_token,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (st, ext_body) = post_authed(
+        &app,
+        &format!("/v1/excursions/{}/extend", host.excursion_id),
+        &host.session_token,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let clamped: Timestamp = ext_body["expires_at"].as_str().unwrap().parse().unwrap();
+    let expected_cap = "2026-12-20T12:01:00Z"
+        .parse::<Timestamp>()
+        .unwrap()
+        .checked_add(SignedDuration::from_hours(72))
+        .unwrap();
+    assert_eq!(clamped, expected_cap);
+
+    // Host disconnects and grace expires BEFORE reaper runs
+    host_ws.close(None).await.unwrap();
+    drop(host_ws);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    clock.advance(SignedDuration::from_mins(46));
+
+    // Grace-expired Host cannot invoke Host controls (reconciles + rejects with 401)
+    let (st_expired_host, _) = post_authed(
+        &app,
+        &format!("/v1/excursions/{}/rotate-code", host.excursion_id),
+        &host.session_token,
+    )
+    .await;
+    assert_eq!(st_expired_host, StatusCode::UNAUTHORIZED);
+
+    // Peer (still connected) was auto-promoted to Host during eager reconciliation!
+    let ev1 = next_json_frame(&mut peer_ws).await;
+    let ev2 = next_json_frame(&mut peer_ws).await;
+    assert_eq!(ev1["type"], "participant_left");
+    assert_eq!(ev2["type"], "host_changed");
+    assert_eq!(ev2["host_participant_id"], peer.participant_id.to_string());
+
+    // Promoted Peer can now rotate code
+    let (st_peer_host, _) = post_authed(
+        &app,
+        &format!("/v1/excursions/{}/rotate-code", host.excursion_id),
+        &peer.session_token,
+    )
+    .await;
+    assert_eq!(st_peer_host, StatusCode::OK);
+
+    // Last peer disconnects and grace expires -> Excursion is evicted cleanly
+    peer_ws.close(None).await.unwrap();
+    drop(peer_ws);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    clock.advance(SignedDuration::from_mins(46));
+
+    let summary = store.reap_expired();
+    assert_eq!(summary.expired_participants, 1);
+    assert_eq!(summary.expired_excursions, 1);
     assert_eq!(store.excursion_counts().0, 0);
 }

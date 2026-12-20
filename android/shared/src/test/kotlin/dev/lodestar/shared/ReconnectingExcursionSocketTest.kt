@@ -250,4 +250,40 @@ class ReconnectingExcursionSocketTest {
         runCurrent()
         assertEquals(2, factory.connectTokens.size)
     }
+
+    @Test
+    fun excursionEndedTerminatesImmediatelyAndDoesNotReconnectOnImmediateClose() = runTest {
+        val factory = FakeSocketFactory()
+        val phases = mutableListOf<ConnectionPhase>()
+        val events = mutableListOf<ServerEvent>()
+
+        val socket = ReconnectingExcursionSocket(
+            excursionId = "exc-1",
+            sessionToken = "tok-1",
+            socketFactory = factory,
+            listener = object : ReconnectingSocketListener {
+                override fun onEvent(event: ServerEvent) {
+                    events += event
+                }
+                override fun onPhaseChanged(phase: ConnectionPhase) {
+                    phases += phase
+                }
+                override fun onTerminalError(error: LodestarError) {}
+            },
+            scope = backgroundScope,
+            jitterProvider = { 1.0 },
+        )
+
+        socket.start()
+        factory.listeners.last().onEvent(ServerEvent.ExcursionEnded(excursionId = "exc-1"))
+        // Server immediately closes TCP socket right after ExcursionEnded
+        factory.listeners.last().onClosed("excursion ended")
+        advanceTimeBy(60_000L)
+        runCurrent()
+
+        assertEquals(1, events.size)
+        assertEquals(ConnectionPhase.TERMINATED, phases.last())
+        assertTrue(ConnectionPhase.RECONNECTING !in phases)
+        assertEquals(1, factory.connectTokens.size)
+    }
 }

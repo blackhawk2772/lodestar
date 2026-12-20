@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.DeserializationStrategy
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -118,41 +119,29 @@ class LodestarClient(
             CreateExcursionRequest(displayName = normalized),
         )
 
-        val httpResult = when (
-            val response = executeSafely(
-                HttpRequest(
-                    method = HttpMethod.POST,
-                    path = "/v1/excursions",
-                    jsonBody = requestBody,
-                ),
+        return when (
+            val result = postJson(
+                path = "/v1/excursions",
+                expectedStatus = 201,
+                deserializer = CreateExcursionResponse.serializer(),
+                jsonBody = requestBody,
             )
         ) {
-            is LodestarOutcome.Success -> response.value
-            is LodestarOutcome.Failure -> return response
+            is LodestarOutcome.Success -> {
+                val created = result.value
+                LodestarOutcome.Success(
+                    ActiveExcursion(
+                        excursionId = created.excursionId,
+                        joinCode = created.joinCode,
+                        formattedJoinCode = JoinCodeFormatter.formatForDisplay(created.joinCode),
+                        participantId = created.participantId,
+                        sessionToken = created.sessionToken,
+                        expiresAt = created.expiresAt,
+                    ),
+                )
+            }
+            is LodestarOutcome.Failure -> result
         }
-
-        if (httpResult.statusCode != 201) {
-            return LodestarOutcome.Failure(mapHttpError(httpResult))
-        }
-
-        val created = try {
-            LodestarJson.decodeFromString(CreateExcursionResponse.serializer(), httpResult.body)
-        } catch (_: Exception) {
-            return LodestarOutcome.Failure(
-                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
-            )
-        }
-
-        return LodestarOutcome.Success(
-            ActiveExcursion(
-                excursionId = created.excursionId,
-                joinCode = created.joinCode,
-                formattedJoinCode = JoinCodeFormatter.formatForDisplay(created.joinCode),
-                participantId = created.participantId,
-                sessionToken = created.sessionToken,
-                expiresAt = created.expiresAt,
-            ),
-        )
     }
 
     suspend fun joinExcursion(
@@ -169,103 +158,59 @@ class LodestarClient(
             JoinExcursionRequest(joinCode = normalizedCode, displayName = normalizedName),
         )
 
-        val httpResult = when (
-            val response = executeSafely(
-                HttpRequest(
-                    method = HttpMethod.POST,
-                    path = "/v1/excursions/join",
-                    jsonBody = requestBody,
-                ),
+        return when (
+            val result = postJson(
+                path = "/v1/excursions/join",
+                expectedStatus = 200,
+                deserializer = JoinExcursionResponse.serializer(),
+                jsonBody = requestBody,
             )
         ) {
-            is LodestarOutcome.Success -> response.value
-            is LodestarOutcome.Failure -> return response
+            is LodestarOutcome.Success -> {
+                val joined = result.value
+                LodestarOutcome.Success(
+                    ActiveExcursion(
+                        excursionId = joined.excursionId,
+                        joinCode = normalizedCode,
+                        formattedJoinCode = JoinCodeFormatter.formatForDisplay(normalizedCode),
+                        participantId = joined.participantId,
+                        sessionToken = joined.sessionToken,
+                        expiresAt = joined.expiresAt,
+                    ),
+                )
+            }
+            is LodestarOutcome.Failure -> result
         }
-
-        if (httpResult.statusCode != 200) {
-            return LodestarOutcome.Failure(mapHttpError(httpResult))
-        }
-
-        val joined = try {
-            LodestarJson.decodeFromString(JoinExcursionResponse.serializer(), httpResult.body)
-        } catch (_: Exception) {
-            return LodestarOutcome.Failure(
-                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
-            )
-        }
-
-        return LodestarOutcome.Success(
-            ActiveExcursion(
-                excursionId = joined.excursionId,
-                joinCode = normalizedCode,
-                formattedJoinCode = JoinCodeFormatter.formatForDisplay(normalizedCode),
-                participantId = joined.participantId,
-                sessionToken = joined.sessionToken,
-                expiresAt = joined.expiresAt,
-            ),
-        )
     }
 
     suspend fun rotateJoinCode(
         excursionId: String,
         sessionToken: String,
-    ): LodestarOutcome<String> {
-        val httpResult = when (
-            val response = executeSafely(
-                HttpRequest(
-                    method = HttpMethod.POST,
-                    path = "/v1/excursions/$excursionId/rotate-code",
-                    headers = mapOf("Authorization" to "Bearer $sessionToken"),
-                ),
-            )
-        ) {
-            is LodestarOutcome.Success -> response.value
-            is LodestarOutcome.Failure -> return response
-        }
-
-        if (httpResult.statusCode != 200) {
-            return LodestarOutcome.Failure(mapHttpError(httpResult))
-        }
-
-        val decoded = try {
-            LodestarJson.decodeFromString(RotateCodeResponse.serializer(), httpResult.body)
-        } catch (_: Exception) {
-            return LodestarOutcome.Failure(
-                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
-            )
-        }
-        return LodestarOutcome.Success(decoded.joinCode)
+    ): LodestarOutcome<String> = when (
+        val result = postJson(
+            path = "/v1/excursions/$excursionId/rotate-code",
+            expectedStatus = 200,
+            deserializer = RotateCodeResponse.serializer(),
+            bearerToken = sessionToken,
+        )
+    ) {
+        is LodestarOutcome.Success -> LodestarOutcome.Success(result.value.joinCode)
+        is LodestarOutcome.Failure -> result
     }
 
     suspend fun extendExcursion(
         excursionId: String,
         sessionToken: String,
-    ): LodestarOutcome<String> {
-        val httpResult = when (
-            val response = executeSafely(
-                HttpRequest(
-                    method = HttpMethod.POST,
-                    path = "/v1/excursions/$excursionId/extend",
-                    headers = mapOf("Authorization" to "Bearer $sessionToken"),
-                ),
-            )
-        ) {
-            is LodestarOutcome.Success -> response.value
-            is LodestarOutcome.Failure -> return response
-        }
-
-        if (httpResult.statusCode != 200) {
-            return LodestarOutcome.Failure(mapHttpError(httpResult))
-        }
-
-        val decoded = try {
-            LodestarJson.decodeFromString(ExtendExcursionResponse.serializer(), httpResult.body)
-        } catch (_: Exception) {
-            return LodestarOutcome.Failure(
-                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
-            )
-        }
-        return LodestarOutcome.Success(decoded.expiresAt)
+    ): LodestarOutcome<String> = when (
+        val result = postJson(
+            path = "/v1/excursions/$excursionId/extend",
+            expectedStatus = 200,
+            deserializer = ExtendExcursionResponse.serializer(),
+            bearerToken = sessionToken,
+        )
+    ) {
+        is LodestarOutcome.Success -> LodestarOutcome.Success(result.value.expiresAt)
+        is LodestarOutcome.Failure -> result
     }
 
     suspend fun endExcursion(
@@ -277,6 +222,41 @@ class LodestarClient(
         excursionId: String,
         sessionToken: String,
     ): LodestarOutcome<Unit> = postNoContent("/v1/excursions/$excursionId/leave", sessionToken)
+
+    private suspend fun <T> postJson(
+        path: String,
+        expectedStatus: Int,
+        deserializer: DeserializationStrategy<T>,
+        jsonBody: String? = null,
+        bearerToken: String? = null,
+    ): LodestarOutcome<T> {
+        val headers = bearerToken?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap()
+        val httpResult = when (
+            val response = executeSafely(
+                HttpRequest(
+                    method = HttpMethod.POST,
+                    path = path,
+                    headers = headers,
+                    jsonBody = jsonBody,
+                ),
+            )
+        ) {
+            is LodestarOutcome.Success -> response.value
+            is LodestarOutcome.Failure -> return response
+        }
+
+        if (httpResult.statusCode != expectedStatus) {
+            return LodestarOutcome.Failure(mapHttpError(httpResult))
+        }
+
+        return try {
+            LodestarOutcome.Success(LodestarJson.decodeFromString(deserializer, httpResult.body))
+        } catch (_: Exception) {
+            LodestarOutcome.Failure(
+                LodestarError.ServerError(httpResult.statusCode, "Malformed server response"),
+            )
+        }
+    }
 
     private suspend fun postNoContent(
         path: String,

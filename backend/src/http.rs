@@ -339,8 +339,8 @@ async fn serve_ws(
                             _ => None,
                         };
                         metrics.record_ws_frame(started.elapsed(), err_code);
-                        if let Some(err_ev) = result {
-                            if let Ok(payload) = serde_json::to_string(&err_ev) {
+                        if let Some(reply_ev) = result {
+                            if let Ok(payload) = serde_json::to_string(&reply_ev) {
                                 if socket.send(Message::Text(payload.into())).await.is_err() {
                                     break;
                                 }
@@ -365,7 +365,10 @@ async fn serve_ws(
                             }
                         }
                     }
-                    None => break,
+                    None => {
+                        let _ = socket.send(Message::Close(None)).await;
+                        break;
+                    }
                 }
             }
         }

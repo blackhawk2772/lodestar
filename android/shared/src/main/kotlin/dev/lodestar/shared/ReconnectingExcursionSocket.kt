@@ -115,6 +115,29 @@ class ReconnectingExcursionSocket(
             sessionToken = sessionToken,
             listener = object : ExcursionSocketListener {
                 override fun onEvent(event: ServerEvent) {
+                    if (event is ServerEvent.ExcursionEnded) {
+                        val (shouldDeliver, phaseToEmit, connToClose) = synchronized(lock) {
+                            if (closed || generation != attemptGen) {
+                                Triple(false, null, null)
+                            } else {
+                                closed = true
+                                waitingForRetry = false
+                                reconnectJob?.cancel()
+                                reconnectJob = null
+                                val c = currentConnection
+                                currentConnection = null
+                                Triple(true, transitionPhaseLocked(ConnectionPhase.TERMINATED), c)
+                            }
+                        }
+                        if (shouldDeliver) {
+                            if (phaseToEmit != null) {
+                                listener.onPhaseChanged(phaseToEmit)
+                            }
+                            listener.onEvent(event)
+                            connToClose?.close()
+                        }
+                        return
+                    }
                     val (active, phaseToEmit) = synchronized(lock) {
                         if (closed || generation != attemptGen) {
                             false to null

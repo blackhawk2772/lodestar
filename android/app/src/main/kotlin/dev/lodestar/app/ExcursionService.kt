@@ -122,7 +122,9 @@ class ExcursionService : Service() {
             return START_NOT_STICKY
         }
 
-        sensorController.start(profile = current.gpsRequestProfile)
+        if (!current.isPaused) {
+            sensorController.start(profile = current.gpsRequestProfile)
+        }
         startStateObservers()
         startStalenessTicker()
 
