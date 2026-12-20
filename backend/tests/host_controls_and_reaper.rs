@@ -541,30 +541,3 @@ async fn http_control_on_expired_excursion_broadcasts_excursion_ended_before_rea
     assert_eq!(ended["type"], "excursion_ended");
     assert_eq!(ended["excursion_id"], host.excursion_id.to_string());
 }
-
-#[tokio::test]
-async fn http_control_on_expired_excursion_broadcasts_excursion_ended_before_reaper_runs() {
-    let clock = FakeClock::new("2026-12-20T12:00:00Z".parse().unwrap());
-    let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
-    let app = build_router(store.clone());
-    let host = store.create_excursion("Alex").unwrap();
-    let addr = spawn_server(store).await;
-
-    let mut host_ws = connect_ws(addr, &host.excursion_id.to_string(), &host.session_token).await;
-    let _ = next_json_frame(&mut host_ws).await;
-
-    // Advance past 24h TTL without invoking reap_expired()
-    clock.advance(SignedDuration::from_hours(25));
-
-    let (status, _) = post_authed(
-        &app,
-        &format!("/v1/excursions/{}/rotate-code", host.excursion_id),
-        &host.session_token,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    let ended = next_json_frame(&mut host_ws).await;
-    assert_eq!(ended["type"], "excursion_ended");
-    assert_eq!(ended["excursion_id"], host.excursion_id.to_string());
-}
