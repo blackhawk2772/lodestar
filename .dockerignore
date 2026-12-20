@@ -1,0 +1,9 @@
+# Keep OCI build context small and cache-friendly (used by Podman, Docker Buildx, and Fly.io)
+.git
+.github
+.scratch
+android
+docs
+scripts
+backend/target
+**/__pycache__

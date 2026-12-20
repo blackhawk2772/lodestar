@@ -1,24 +1,24 @@
-# Rootless multi-stage distroless OCI image for Lodestar backend.
-# Base images pinned by immutable SHA-256 digests.
-FROM docker.io/library/rust:1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd AS builder
-
+# Rootless multi-stage distroless OCI image for Lodestar backend using cargo-chef.
+# All base images are pinned by immutable SHA-256 digests.
+FROM docker.io/lukemathwalker/cargo-chef:latest-rust-1-bookworm@sha256:1308c6c67cdc495e5ac02c7d6f650e6a406d152d7b1a15062b5a1d4d708c416c AS chef
 WORKDIR /build
 
-# Pre-build dependencies with locked Cargo.lock for layer caching
+# Stage 1: Compute dependency recipe (only invalidates when Cargo.toml / Cargo.lock change)
+FROM chef AS planner
 COPY backend/Cargo.toml backend/Cargo.lock ./
-RUN mkdir -p src \
-    && echo "fn main() {}" > src/main.rs \
-    && echo "" > src/lib.rs \
-    && cargo build --release --locked \
-    && rm -rf src
-
-# Build the actual backend binary
 COPY backend/src ./src
-RUN touch src/main.rs src/lib.rs \
-    && cargo build --release --locked \
+RUN cargo chef prepare --recipe-path recipe.json
+
+# Stage 2: Cook dependencies in a cached layer, then build and strip the binary
+FROM chef AS builder
+COPY --from=planner /build/recipe.json recipe.json
+RUN cargo chef cook --release --locked --recipe-path recipe.json
+COPY backend/Cargo.toml backend/Cargo.lock ./
+COPY backend/src ./src
+RUN cargo build --release --locked --bin lodestar-backend \
     && strip /build/target/release/lodestar-backend
 
-# Distroless nonroot runtime image (no shell, no package manager, non-root UID 65532)
+# Stage 3: Distroless nonroot runtime image (no shell, no package manager, non-root UID 65532)
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:777e96cf322c46bc32aca926c263624c4dc8d7cf37e2fa65ba2c7e697318ebbb
 
 ENV PORT=8080 \
