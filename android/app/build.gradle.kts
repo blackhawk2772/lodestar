@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -19,7 +21,27 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField("String", "BACKEND_BASE_URL", "\"http://127.0.0.1:8080\"")
+            val rawUrl = (project.findProperty("backendBaseUrl") as String?)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "http://10.0.2.2:8080"
+            require(rawUrl.none { it.isISOControl() }) {
+                "Invalid -PbackendBaseUrl: must not contain control characters"
+            }
+            val parsedUri = runCatching { URI(rawUrl) }.getOrElse { err ->
+                throw GradleException("Invalid -PbackendBaseUrl '$rawUrl': ${err.message}")
+            }
+            require(parsedUri.scheme == "http" || parsedUri.scheme == "https") {
+                "Invalid -PbackendBaseUrl '$rawUrl': scheme must be http or https"
+            }
+            require(!parsedUri.host.isNullOrBlank()) {
+                "Invalid -PbackendBaseUrl '$rawUrl': host must not be blank"
+            }
+            val normalizedUrl = rawUrl.trimEnd('/')
+            val escapedUrl = normalizedUrl
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+            buildConfigField("String", "BACKEND_BASE_URL", "\"$escapedUrl\"")
         }
     }
 

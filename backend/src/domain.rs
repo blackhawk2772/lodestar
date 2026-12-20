@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, RwLock};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -23,15 +23,15 @@ const MAX_POSITION_UPDATES_PER_WINDOW: usize = 10;
 const BROADCAST_CAPACITY: usize = 128;
 
 pub trait Clock: Send + Sync {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> Timestamp;
 }
 
 #[derive(Debug, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
     }
 }
 
@@ -45,13 +45,26 @@ pub enum DomainError {
     Unauthorized,
 }
 
+impl DomainError {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            DomainError::InvalidDisplayName => "invalid_display_name",
+            DomainError::InvalidPosition => "invalid_position",
+            DomainError::ExcursionNotFound => "excursion_not_found",
+            DomainError::ExcursionFull => "excursion_full",
+            DomainError::RateLimited => "rate_limited",
+            DomainError::Unauthorized => "unauthorized",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct CreatedExcursion {
     pub excursion_id: Uuid,
     pub join_code: String,
     pub participant_id: Uuid,
     pub session_token: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 impl fmt::Debug for CreatedExcursion {
@@ -71,7 +84,7 @@ pub struct JoinedExcursion {
     pub excursion_id: Uuid,
     pub participant_id: Uuid,
     pub session_token: String,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
 }
 
 impl fmt::Debug for JoinedExcursion {
@@ -104,8 +117,8 @@ pub struct PositionView {
     pub heading_deg: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accuracy_m: Option<f64>,
-    pub recorded_at: DateTime<Utc>,
-    pub server_received_at: DateTime<Utc>,
+    pub recorded_at: Timestamp,
+    pub server_received_at: Timestamp,
 }
 
 impl fmt::Debug for PositionView {
@@ -128,7 +141,7 @@ pub struct PositionInput {
     pub alt_m: Option<f64>,
     pub heading_deg: Option<f64>,
     pub accuracy_m: Option<f64>,
-    pub recorded_at: DateTime<Utc>,
+    pub recorded_at: Timestamp,
 }
 
 impl PositionInput {
@@ -182,7 +195,7 @@ pub enum ClientEvent {
         heading_deg: Option<f64>,
         #[serde(default)]
         accuracy_m: Option<f64>,
-        recorded_at: DateTime<Utc>,
+        recorded_at: Timestamp,
     },
 }
 
@@ -259,12 +272,12 @@ impl WsConnectionHandle {
             return Some(match err {
                 DomainError::RateLimited => ServerEvent::Error {
                     v: 1,
-                    code: "rate_limited",
+                    code: err.code(),
                     message: "position update rate limit exceeded",
                 },
                 _ => ServerEvent::Error {
                     v: 1,
-                    code: "excursion_not_found",
+                    code: DomainError::ExcursionNotFound.code(),
                     message: "excursion is no longer active",
                 },
             });
@@ -308,14 +321,14 @@ impl WsConnectionHandle {
                     .update_position(self.excursion_id, self.participant_id, input)
                 {
                     Ok(()) => None,
-                    Err(DomainError::InvalidPosition) => Some(ServerEvent::Error {
+                    Err(err @ DomainError::InvalidPosition) => Some(ServerEvent::Error {
                         v: 1,
-                        code: "invalid_position",
+                        code: err.code(),
                         message: "position coordinates or metadata are out of bounds",
                     }),
                     Err(_) => Some(ServerEvent::Error {
                         v: 1,
-                        code: "excursion_not_found",
+                        code: DomainError::ExcursionNotFound.code(),
                         message: "excursion is no longer active",
                     }),
                 }
@@ -364,14 +377,14 @@ struct ParticipantRecord {
     id: Uuid,
     display_name: String,
     token_hash: [u8; 32],
-    joined_at: DateTime<Utc>,
-    position_update_timestamps: Vec<DateTime<Utc>>,
+    joined_at: Timestamp,
+    position_update_timestamps: Vec<Timestamp>,
 }
 
 struct ExcursionRecord {
     id: Uuid,
     host_participant_id: Uuid,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
     participants: HashMap<Uuid, ParticipantRecord>,
     positions: HashMap<Uuid, PositionView>,
     tx: broadcast::Sender<ServerEvent>,
@@ -381,7 +394,8 @@ struct ExcursionRecord {
 struct StoreInner {
     excursions: HashMap<Uuid, ExcursionRecord>,
     join_code_index: HashMap<String, Uuid>,
-    failed_joins: HashMap<RateLimitKey, Vec<DateTime<Utc>>>,
+    failed_joins: HashMap<RateLimitKey, Vec<Timestamp>>,
+    excursions_created_total: u64,
 }
 
 #[derive(Clone)]
@@ -419,11 +433,24 @@ impl ExcursionStore {
         RateLimitKey(hasher.finalize().into())
     }
 
+    pub fn excursion_counts(&self) -> (usize, u64) {
+        let now = self.clock.now();
+        let store = self.inner.read().expect("excursion store lock poisoned");
+        let active = store
+            .excursions
+            .values()
+            .filter(|excursion| now < excursion.expires_at)
+            .count();
+        (active, store.excursions_created_total)
+    }
+
     pub fn create_excursion(&self, display_name: &str) -> Result<CreatedExcursion, DomainError> {
         let trimmed = validate_display_name(display_name)?;
 
         let now = self.clock.now();
-        let expires_at = now + Duration::hours(DEFAULT_EXCURSION_TTL_HOURS);
+        let expires_at = now
+            .checked_add(SignedDuration::from_hours(DEFAULT_EXCURSION_TTL_HOURS))
+            .expect("valid excursion expiry timestamp");
         let excursion_id = Uuid::new_v4();
         let participant_id = Uuid::new_v4();
 
@@ -458,6 +485,7 @@ impl ExcursionStore {
             .join_code_index
             .insert(join_code.clone(), excursion_id);
         store.excursions.insert(excursion_id, record);
+        store.excursions_created_total += 1;
 
         Ok(CreatedExcursion {
             excursion_id,
@@ -599,7 +627,9 @@ impl ExcursionStore {
             .get_mut(&participant_id)
             .ok_or(DomainError::Unauthorized)?;
 
-        let cutoff = now - Duration::seconds(WS_POSITION_WINDOW_SECS);
+        let cutoff = now
+            .checked_sub(SignedDuration::from_secs(WS_POSITION_WINDOW_SECS))
+            .expect("valid rate limit cutoff");
         participant
             .position_update_timestamps
             .retain(|ts| *ts > cutoff);
@@ -668,7 +698,7 @@ impl ExcursionStore {
 fn snapshot_for_excursion(
     excursion: &ExcursionRecord,
     self_participant_id: Uuid,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> ServerEvent {
     let mut sorted: Vec<&ParticipantRecord> = excursion.participants.values().collect();
     sorted.sort_by_key(|p| p.joined_at);
@@ -682,7 +712,9 @@ fn snapshot_for_excursion(
         })
         .collect();
 
-    let position_cutoff = now - Duration::seconds(POSITION_TTL_SECS);
+    let position_cutoff = now
+        .checked_sub(SignedDuration::from_secs(POSITION_TTL_SECS))
+        .expect("valid position cutoff");
     let mut positions: Vec<PositionView> = excursion
         .positions
         .values()
@@ -732,11 +764,13 @@ fn normalize_join_code(raw: &str) -> Option<String> {
 }
 
 fn is_rate_limited(
-    failed_joins: &mut HashMap<RateLimitKey, Vec<DateTime<Utc>>>,
+    failed_joins: &mut HashMap<RateLimitKey, Vec<Timestamp>>,
     client_key: RateLimitKey,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> bool {
-    let cutoff = now - Duration::seconds(FAILED_JOIN_WINDOW_SECS);
+    let cutoff = now
+        .checked_sub(SignedDuration::from_secs(FAILED_JOIN_WINDOW_SECS))
+        .expect("valid failed join cutoff");
     let limited = if let Some(entries) = failed_joins.get_mut(&client_key) {
         entries.retain(|ts| *ts > cutoff);
         entries.len() >= MAX_FAILED_JOINS_PER_WINDOW
@@ -751,11 +785,13 @@ fn is_rate_limited(
 }
 
 fn record_failed_join(
-    failed_joins: &mut HashMap<RateLimitKey, Vec<DateTime<Utc>>>,
+    failed_joins: &mut HashMap<RateLimitKey, Vec<Timestamp>>,
     client_key: RateLimitKey,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) {
-    let cutoff = now - Duration::seconds(FAILED_JOIN_WINDOW_SECS);
+    let cutoff = now
+        .checked_sub(SignedDuration::from_secs(FAILED_JOIN_WINDOW_SECS))
+        .expect("valid failed join cutoff");
     failed_joins.retain(|_, entries| {
         entries.retain(|ts| *ts > cutoff);
         !entries.is_empty()

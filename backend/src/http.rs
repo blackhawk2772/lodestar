@@ -1,18 +1,21 @@
 use std::fmt;
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{ConnectInfo, Extension, Path, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Request, State, WebSocketUpgrade};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 use uuid::Uuid;
 
-use crate::domain::{DomainError, ExcursionStore, RateLimitKey, WsConnectionHandle};
+use crate::domain::{DomainError, ExcursionStore, RateLimitKey, ServerEvent, WsConnectionHandle};
+use crate::metrics::{Metrics, WsConnectionGuard, PROMETHEUS_CONTENT_TYPE};
 
 #[derive(Debug, Clone, Default)]
 pub struct HttpConfig {
@@ -23,6 +26,7 @@ pub struct HttpConfig {
 struct AppState {
     store: ExcursionStore,
     config: HttpConfig,
+    metrics: Metrics,
 }
 
 #[derive(Debug, Serialize)]
@@ -41,7 +45,7 @@ struct CreateExcursionResponse {
     join_code: String,
     participant_id: Uuid,
     session_token: String,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 impl fmt::Debug for CreateExcursionResponse {
@@ -67,7 +71,7 @@ struct JoinExcursionResponse {
     excursion_id: Uuid,
     participant_id: Uuid,
     session_token: String,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 impl fmt::Debug for JoinExcursionResponse {
@@ -91,17 +95,63 @@ pub fn build_router(store: ExcursionStore) -> Router {
 }
 
 pub fn build_router_with_config(store: ExcursionStore, config: HttpConfig) -> Router {
-    let state = AppState { store, config };
+    let state = AppState {
+        store,
+        config,
+        metrics: Metrics::new(),
+    };
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(prometheus_metrics))
         .route("/v1/excursions", post(create_excursion))
         .route("/v1/excursions/join", post(join_excursion))
         .route("/v1/excursions/{id}/ws", get(excursion_ws))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            observe_http_request,
+        ))
         .with_state(state)
+}
+
+async fn observe_http_request(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_string())
+        .unwrap_or_else(|| "unmatched".to_string());
+    let cf_country = request
+        .headers()
+        .get("cf-ipcountry")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let started = Instant::now();
+    let response = next.run(request).await;
+    state.metrics.observe_http_request(
+        &route,
+        response.status().as_u16(),
+        started.elapsed(),
+        state.config.trust_proxy_headers,
+        cf_country.as_deref(),
+    );
+    response
 }
 
 async fn healthz() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
+}
+
+async fn prometheus_metrics(State(state): State<AppState>) -> Response {
+    let body = state.metrics.render_prometheus(&state.store);
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, PROMETHEUS_CONTENT_TYPE)],
+        body,
+    )
+        .into_response()
 }
 
 async fn create_excursion(
@@ -123,7 +173,7 @@ async fn create_excursion(
             )
                 .into_response()
         }
-        Err(err) => domain_error_response(err),
+        Err(err) => domain_error_response(&state.metrics, err),
     }
 }
 
@@ -160,7 +210,7 @@ async fn join_excursion(
             )
                 .into_response()
         }
-        Err(err) => domain_error_response(err),
+        Err(err) => domain_error_response(&state.metrics, err),
     }
 }
 
@@ -171,7 +221,7 @@ async fn excursion_ws(
     ws: WebSocketUpgrade,
 ) -> Response {
     let Some(token) = extract_bearer_token(&headers) else {
-        return domain_error_response(DomainError::Unauthorized);
+        return domain_error_response(&state.metrics, DomainError::Unauthorized);
     };
 
     match state.store.connect_ws(excursion_id, token) {
@@ -181,19 +231,33 @@ async fn excursion_ws(
                 participant_id = %handle.participant_id(),
                 "websocket connected"
             );
-            ws.on_upgrade(move |socket| serve_ws(socket, handle))
+            let metrics = state.metrics.clone();
+            let guard = metrics.ws_connected();
+            ws.on_upgrade(move |socket| serve_ws(socket, handle, metrics, guard))
         }
-        Err(err) => domain_error_response(err),
+        Err(err) => domain_error_response(&state.metrics, err),
     }
 }
 
-async fn serve_ws(mut socket: WebSocket, mut handle: WsConnectionHandle) {
+async fn serve_ws(
+    mut socket: WebSocket,
+    mut handle: WsConnectionHandle,
+    metrics: Metrics,
+    _guard: WsConnectionGuard,
+) {
     loop {
         tokio::select! {
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(err_ev) = handle.handle_client_text(&text) {
+                        let started = Instant::now();
+                        let result = handle.handle_client_text(&text);
+                        let err_code = match &result {
+                            Some(ServerEvent::Error { code, .. }) => Some(*code),
+                            _ => None,
+                        };
+                        metrics.record_ws_frame(started.elapsed(), err_code);
+                        if let Some(err_ev) = result {
                             if let Ok(payload) = serde_json::to_string(&err_ev) {
                                 if socket.send(Message::Text(payload.into())).await.is_err() {
                                     break;
@@ -262,7 +326,8 @@ fn extract_client_key(
     store.rate_limit_key(&peer)
 }
 
-fn domain_error_response(err: DomainError) -> Response {
+fn domain_error_response(metrics: &Metrics, err: DomainError) -> Response {
+    metrics.record_error(err.code());
     let (status, message) = match err {
         DomainError::InvalidDisplayName => (
             StatusCode::BAD_REQUEST,

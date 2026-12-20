@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (Rust test, clippy, audit, deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Ensure Rust stable with clippy and rustfmt
+        run: |
+          rustup toolchain install stable --component clippy --component rustfmt
+          rustup default stable
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path backend/Cargo.toml -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --manifest-path backend/Cargo.toml -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked --manifest-path backend/Cargo.toml
+
+      - name: Install cargo-audit and cargo-deny
+        run: |
+          cargo install --locked cargo-audit --version 0.23.0
+          cargo install --locked cargo-deny --version 0.22.3
+
+      - name: Run cargo audit
+        working-directory: backend
+        run: cargo audit
+
+      - name: Run cargo deny
+        working-directory: backend
+        run: cargo deny check
+
+  android:
+    name: Android (:shared tests & :app lint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
+        with:
+          gradle-version: "8.13"
+
+      - name: Run :shared unit tests and :app lint
+        working-directory: android
+        run: gradle :shared:test :app:lintDebug --no-daemon
+
+  container:
+    name: OCI Container Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build rootless distroless OCI image
+        run: podman build -f deploy/Containerfile -t lodestar-backend:ci .
+
+      - name: Run simulated peer unit tests
+        run: PYTHONPATH=scripts python3 -m unittest scripts/test_sim_peer.py

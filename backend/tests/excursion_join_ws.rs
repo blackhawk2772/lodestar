@@ -1,42 +1,22 @@
+mod common;
+
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use common::FakeClock;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
-use lodestar_backend::{build_router, build_router_with_config, Clock, ExcursionStore, HttpConfig};
+use jiff::SignedDuration;
+use lodestar_backend::{build_router, build_router_with_config, ExcursionStore, HttpConfig};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
-
-#[derive(Clone)]
-struct FakeClock {
-    now: Arc<Mutex<DateTime<Utc>>>,
-}
-
-impl FakeClock {
-    fn new(start: DateTime<Utc>) -> Self {
-        Self {
-            now: Arc::new(Mutex::new(start)),
-        }
-    }
-
-    fn advance(&self, delta: ChronoDuration) {
-        *self.now.lock().unwrap() += delta;
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> DateTime<Utc> {
-        *self.now.lock().unwrap()
-    }
-}
 
 async fn read_json(response: axum::response::Response) -> Value {
     let bytes = response
@@ -409,16 +389,12 @@ async fn join_rejects_non_ascii_code_that_truncates_to_crockford_byte() {
 
 #[tokio::test]
 async fn join_and_ws_reject_expired_excursion() {
-    let clock = FakeClock::new(
-        DateTime::parse_from_rfc3339("2026-12-19T20:00:00Z")
-            .unwrap()
-            .into(),
-    );
+    let clock = FakeClock::new("2026-12-19T20:00:00Z".parse().unwrap());
     let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
     let host = store.create_excursion("Alex").unwrap();
 
     // Advance clock to exact expiration boundary (24 hours)
-    clock.advance(ChronoDuration::hours(24));
+    clock.advance(SignedDuration::from_hours(24));
 
     let app = build_router(store.clone());
     let join_resp = app
@@ -456,11 +432,7 @@ async fn join_and_ws_reject_expired_excursion() {
 
 #[tokio::test]
 async fn rate_limit_window_resets_after_expiry() {
-    let clock = FakeClock::new(
-        DateTime::parse_from_rfc3339("2026-12-19T20:00:00Z")
-            .unwrap()
-            .into(),
-    );
+    let clock = FakeClock::new("2026-12-19T20:00:00Z".parse().unwrap());
     let store = ExcursionStore::with_clock(Arc::new(clock.clone()));
     let app = build_router(store);
 
@@ -499,7 +471,7 @@ async fn rate_limit_window_resets_after_expiry() {
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
 
     // Advance past 60-second window; rate limit resets
-    clock.advance(ChronoDuration::seconds(61));
+    clock.advance(SignedDuration::from_secs(61));
 
     let allowed_again = app
         .oneshot(
