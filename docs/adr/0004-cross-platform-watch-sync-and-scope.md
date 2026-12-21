@@ -28,12 +28,12 @@ Evaluating Garmin Connect IQ and Zepp OS exposed a foundational architectural is
 
 3. **Standalone Participant Identity & Strict Reciprocity:**
    - All watches join as full bidirectional **Participants** using only the vendor companion app (Garmin Connect / Zepp) for BLE HTTPS relay on Garmin/Zepp — no Lodestar phone app required.
-   - Strictly **1 device = 1 Participant** for now, preserving **Reciprocity** without changing the identity model. Linking a secondary read-only watch session to a phone's **Participant** is deferred as a future idea.
+   - Strictly **1 device = 1 Participant** for now, preserving **Reciprocity** without changing the identity model. Linking a secondary read-only watch session to a phone's **Participant** — along with Bluetooth / Wear Data Layer phone-to-watch handoff — is deferred as a future follow-up.
 
 4. **Minimal 2-Screen Watch MVP Scope (No Host Moderation on Watch):**
-   - **Onboarding:** Vendor companion settings on Garmin Connect IQ and Zepp OS; on-watch entry (plus optional phone handoff) on Wear OS.
+   - **Onboarding:** Vendor companion settings on Garmin Connect IQ and Zepp OS (Join when code is set, Create when blank); standalone on-watch Join/Create on Wear OS (BLE/Data Layer phone handoff deferred until linked watch sessions exist).
    - **Screen 1 — Compass:** Focus-locked compass targeting a **maximum of 1 Target at a time** (arrow, distance, elevation delta, staleness).
-   - **Screen 2 — Participant List:** Scrollable list (name, distance, staleness age) to pick the focused **Target**, plus **Pause Sharing** and **Leave Excursion**.
+   - **Screen 2 — Participant List:** Scrollable list (name, distance, staleness age, plus display-only 6-char Join Code when **Host**) to pick the focused **Target**, plus **Pause Sharing** and **Leave Excursion**.
    - **No Host moderation controls** (`rotate-code`, `extend`, `end`) on the watch MVP.
 
 5. **Activity Recording Boundary (Garmin & Zepp Only — Not Wear OS):**
