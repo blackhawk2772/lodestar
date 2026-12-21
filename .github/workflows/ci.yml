@@ -67,9 +67,9 @@ jobs:
           gradle-version: "8.14.9"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Run :shared unit tests and :app lint
+      - name: Run :shared and :app unit tests, lint, and debug build
         working-directory: android
-        run: gradle :shared:test :app:lintDebug --no-daemon
+        run: gradle :shared:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
 
   container:
     name: OCI Container Build
