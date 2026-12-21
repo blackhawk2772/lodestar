@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -40,15 +42,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +65,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -86,12 +96,15 @@ data class ExcursionActions(
     val onTogglePause: () -> Unit,
     val onRotateCode: () -> Unit,
     val onExtendExcursion: () -> Unit,
-    val onEndExcursion: () -> Unit,
+    val onRequestEndExcursion: () -> Unit,
+    val onDismissEndExcursionConfirmation: () -> Unit,
+    val onConfirmEndExcursion: () -> Unit,
     val onLeaveClick: () -> Unit,
     val onSelectTarget: (String?) -> Unit,
     val onCopyCode: (String) -> Unit,
     val onShareCode: (String) -> Unit,
     val onCycleThemeMode: () -> Unit = {},
+    val onConsumeFeedback: (Long) -> Unit = {},
 )
 
 @Composable
@@ -381,8 +394,31 @@ private fun ActiveExcursionCodeScreen(
     val participants = uiState.participants
     val errorMessage = uiState.errorMessage
 
-    var copied by rememberSaveable(excursion.joinCode) { mutableStateOf(false) }
     var showHostControls by rememberSaveable(excursion.excursionId) { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val haptics = LocalHapticFeedback.current
+    val copiedMessage = stringResource(R.string.feedback_join_code_copied)
+    val rotatedMessage = stringResource(R.string.feedback_join_code_rotated)
+    val extendedMessage = stringResource(R.string.feedback_excursion_extended)
+
+    val feedbackEvent = uiState.feedbackEvent
+    LaunchedEffect(feedbackEvent?.id) {
+        val event = feedbackEvent ?: return@LaunchedEffect
+        val message = when (event.kind) {
+            FeedbackKind.JOIN_CODE_COPIED -> copiedMessage
+            FeedbackKind.JOIN_CODE_ROTATED -> rotatedMessage
+            FeedbackKind.EXCURSION_EXTENDED -> extendedMessage
+        }
+        try {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short,
+            )
+        } finally {
+            actions.onConsumeFeedback(event.id)
+        }
+    }
 
     if (showHostControls && isSelfHost) {
         ModalBottomSheet(
@@ -427,8 +463,8 @@ private fun ActiveExcursionCodeScreen(
                 }
                 Button(
                     onClick = {
-                        actions.onEndExcursion()
                         showHostControls = false
+                        actions.onRequestEndExcursion()
                     },
                     shape = MaterialTheme.shapes.small,
                     colors = ButtonDefaults.buttonColors(
@@ -452,62 +488,90 @@ private fun ActiveExcursionCodeScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // Top Excursion header card
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-            ),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (copied) "Join Code · Copied" else "Join Code",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (copied) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                    Text(
-                        text = excursion.formattedJoinCode,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+    if (uiState.isEndConfirmationVisible && isSelfHost) {
+        AlertDialog(
+            onDismissRequest = actions.onDismissEndExcursionConfirmation,
+            title = { Text(stringResource(R.string.host_end_confirm_title)) },
+            text = { Text(stringResource(R.string.host_end_confirm_body)) },
+            confirmButton = {
+                Button(
+                    onClick = actions.onConfirmEndExcursion,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text(stringResource(R.string.host_end_confirm_action))
                 }
+            },
+            dismissButton = {
+                TextButton(onClick = actions.onDismissEndExcursionConfirmation) {
+                    Text(stringResource(R.string.host_end_confirm_cancel))
+                }
+            },
+        )
+    }
+
+    Scaffold(
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.navigationBarsPadding(),
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Top Excursion header card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                ),
+            ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilledTonalIconButton(
-                        onClick = {
-                            actions.onCopyCode(excursion.formattedJoinCode)
-                            copied = true
-                        },
-                        modifier = Modifier.size(44.dp),
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Join Code",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = excursion.formattedJoinCode,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        FilledTonalIconButton(
+                            onClick = { actions.onCopyCode(excursion.formattedJoinCode) },
+                            modifier = Modifier.size(44.dp),
+                        ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_copy),
                             contentDescription = stringResource(R.string.copy_join_code),
@@ -712,6 +776,7 @@ private fun ActiveExcursionCodeScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -837,7 +902,9 @@ private val PreviewNoOpActions = ExcursionActions(
     onTogglePause = {},
     onRotateCode = {},
     onExtendExcursion = {},
-    onEndExcursion = {},
+    onRequestEndExcursion = {},
+    onDismissEndExcursionConfirmation = {},
+    onConfirmEndExcursion = {},
     onLeaveClick = {},
     onSelectTarget = {},
     onCopyCode = {},

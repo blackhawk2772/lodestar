@@ -19,6 +19,38 @@ android {
         buildConfigField("String", "BACKEND_BASE_URL", "\"https://api.lodestar.invalid\"")
     }
 
+    val releaseStoreFile = System.getenv("LODESTAR_RELEASE_STORE_FILE")?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseStorePassword = System.getenv("LODESTAR_RELEASE_STORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+    val releaseKeyAlias = System.getenv("LODESTAR_RELEASE_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseKeyPassword = System.getenv("LODESTAR_RELEASE_KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
+    val releaseSigningVars = mapOf(
+        "LODESTAR_RELEASE_STORE_FILE" to releaseStoreFile,
+        "LODESTAR_RELEASE_STORE_PASSWORD" to releaseStorePassword,
+        "LODESTAR_RELEASE_KEY_ALIAS" to releaseKeyAlias,
+        "LODESTAR_RELEASE_KEY_PASSWORD" to releaseKeyPassword,
+    )
+    val presentSigningCount = releaseSigningVars.values.count { it != null }
+    if (presentSigningCount in 1..3) {
+        val missing = releaseSigningVars.filterValues { it == null }.keys.joinToString(", ")
+        throw GradleException("Incomplete release signing configuration; missing env vars: $missing")
+    }
+    val hasReleaseSigning = presentSigningCount == 4
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                val keystore = rootProject.file(releaseStoreFile!!)
+                require(keystore.isFile) {
+                    "LODESTAR_RELEASE_STORE_FILE does not exist or is not a file"
+                }
+                storeFile = keystore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             val rawUrl = (project.findProperty("backendBaseUrl") as String?)
@@ -42,6 +74,11 @@ android {
                 .replace("\\", "\\\\")
                 .replace("\"", "\\\"")
             buildConfigField("String", "BACKEND_BASE_URL", "\"$escapedUrl\"")
+        }
+        release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

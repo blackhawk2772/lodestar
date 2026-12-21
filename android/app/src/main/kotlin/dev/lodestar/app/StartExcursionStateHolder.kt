@@ -20,6 +20,7 @@ import dev.lodestar.shared.PositionStaleness
 import dev.lodestar.shared.PositionView
 import dev.lodestar.shared.SyncPositionInput
 import dev.lodestar.shared.LodestarError
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,17 @@ enum class EntryMode {
     START,
     JOIN,
 }
+
+enum class FeedbackKind {
+    JOIN_CODE_COPIED,
+    JOIN_CODE_ROTATED,
+    EXCURSION_EXTENDED,
+}
+
+data class FeedbackEvent(
+    val id: Long,
+    val kind: FeedbackKind,
+)
 
 data class CompassTarget(
     val targetId: String,
@@ -70,6 +82,8 @@ data class StartExcursionUiState(
     val focusedTargetId: String? = null,
     val nowEpochMs: Long = System.currentTimeMillis(),
     val gpsRequestProfile: GpsRequestProfile = AdaptiveGpsCadence.DEFAULT_PROFILE,
+    val feedbackEvent: FeedbackEvent? = null,
+    val isEndConfirmationVisible: Boolean = false,
 ) {
     val canSubmit: Boolean
         get() {
@@ -151,6 +165,7 @@ class StartExcursionStateHolder(
     private var activeSyncLoop: ExcursionSyncLoop? = null
     private var syncCollectorJob: Job? = null
     private var hostActionJob: Job? = null
+    private val nextFeedbackId = AtomicLong(1L)
 
     fun onSelectMode(mode: EntryMode) {
         _uiState.update { it.copy(mode = mode, errorMessage = null) }
@@ -203,20 +218,50 @@ class StartExcursionStateHolder(
         }
     }
 
+    fun onJoinCodeCopied() {
+        if (_uiState.value.activeExcursion == null) return
+        emitFeedback(FeedbackKind.JOIN_CODE_COPIED)
+    }
+
+    fun onConsumeFeedback(id: Long) {
+        _uiState.update { state ->
+            if (state.feedbackEvent?.id == id) state.copy(feedbackEvent = null) else state
+        }
+    }
+
+    private fun emitFeedback(kind: FeedbackKind) {
+        val event = FeedbackEvent(id = nextFeedbackId.getAndIncrement(), kind = kind)
+        _uiState.update { it.copy(feedbackEvent = event) }
+    }
+
+    private fun updateActiveExcursion(
+        excursionId: String,
+        feedbackKind: FeedbackKind,
+        transform: (ActiveExcursion) -> ActiveExcursion,
+    ) {
+        _uiState.update { state ->
+            val current = state.activeExcursion
+            if (current == null || current.excursionId != excursionId) {
+                return@update state
+            }
+            state.copy(
+                activeExcursion = transform(current),
+                errorMessage = null,
+                feedbackEvent = FeedbackEvent(
+                    id = nextFeedbackId.getAndIncrement(),
+                    kind = feedbackKind,
+                ),
+            )
+        }
+    }
+
     fun onRotateJoinCode() = launchHostAction(
         request = { excursion -> client.rotateJoinCode(excursion.excursionId, excursion.sessionToken) },
         onSuccess = { excursion, newCode ->
-            _uiState.update { state ->
-                val current = state.activeExcursion
-                if (current == null || current.excursionId != excursion.excursionId) {
-                    return@update state
-                }
-                state.copy(
-                    activeExcursion = current.copy(
-                        joinCode = newCode,
-                        formattedJoinCode = JoinCodeFormatter.formatForDisplay(newCode),
-                    ),
-                    errorMessage = null,
+            updateActiveExcursion(excursion.excursionId, FeedbackKind.JOIN_CODE_ROTATED) { current ->
+                current.copy(
+                    joinCode = newCode,
+                    formattedJoinCode = JoinCodeFormatter.formatForDisplay(newCode),
                 )
             }
         },
@@ -225,34 +270,49 @@ class StartExcursionStateHolder(
     fun onExtendExcursion() = launchHostAction(
         request = { excursion -> client.extendExcursion(excursion.excursionId, excursion.sessionToken) },
         onSuccess = { excursion, newExpiry ->
-            _uiState.update { state ->
-                val current = state.activeExcursion
-                if (current == null || current.excursionId != excursion.excursionId) {
-                    return@update state
-                }
-                state.copy(
-                    activeExcursion = current.copy(expiresAt = newExpiry),
-                    errorMessage = null,
-                )
+            updateActiveExcursion(excursion.excursionId, FeedbackKind.EXCURSION_EXTENDED) { current ->
+                current.copy(expiresAt = newExpiry)
             }
         },
     )
 
-    fun onEndExcursion() = launchHostAction(
-        request = { excursion -> client.endExcursion(excursion.excursionId, excursion.sessionToken) },
-        onSuccess = { excursion, _ ->
-            if (_uiState.value.activeExcursion?.excursionId == excursion.excursionId) {
-                resetActiveExcursion(nextExcursion = null, errorMessage = null)
-            }
-        },
-    )
+    fun onRequestEndExcursion() {
+        val state = _uiState.value
+        if (state.activeExcursion == null || !state.isSelfHost) return
+        _uiState.update { it.copy(isEndConfirmationVisible = true) }
+    }
+
+    fun onDismissEndExcursionConfirmation() {
+        _uiState.update { it.copy(isEndConfirmationVisible = false) }
+    }
+
+    fun onConfirmEndExcursion() {
+        if (!_uiState.value.isEndConfirmationVisible) return
+        _uiState.update { it.copy(isEndConfirmationVisible = false) }
+        launchHostAction(
+            cancelInFlight = true,
+            request = { excursion -> client.endExcursion(excursion.excursionId, excursion.sessionToken) },
+            onSuccess = { excursion, _ ->
+                if (_uiState.value.activeExcursion?.excursionId == excursion.excursionId) {
+                    resetActiveExcursion(nextExcursion = null, errorMessage = null)
+                }
+            },
+        )
+    }
 
     private fun <T> launchHostAction(
+        cancelInFlight: Boolean = false,
         request: suspend (ActiveExcursion) -> LodestarOutcome<T>,
         onSuccess: (ActiveExcursion, T) -> Unit,
     ) {
-        val excursion = _uiState.value.activeExcursion ?: return
-        if (hostActionJob?.isActive == true) return
+        val state = _uiState.value
+        val excursion = state.activeExcursion ?: return
+        if (!state.isSelfHost) return
+        if (cancelInFlight) {
+            hostActionJob?.cancel()
+        } else if (hostActionJob?.isActive == true) {
+            return
+        }
         hostActionJob = scope.launch {
             when (val outcome = request(excursion)) {
                 is LodestarOutcome.Success -> onSuccess(excursion, outcome.value)
@@ -395,6 +455,8 @@ class StartExcursionStateHolder(
                 focusedTargetId = null,
                 nowEpochMs = nowEpochMsProvider(),
                 errorMessage = errorMessage,
+                feedbackEvent = null,
+                isEndConfirmationVisible = false,
             )
         }
     }
@@ -452,6 +514,9 @@ class StartExcursionStateHolder(
                     val nextFocused = state.focusedTargetId?.takeIf { id ->
                         !sync.isPaused && sync.participants.any { it.participantId == id }
                     }
+                    val stillHost = sync.participants.any {
+                        it.participantId == active.participantId && it.isHost
+                    }
                     state.copy(
                         activeExcursion = updatedActive,
                         connectionPhase = sync.phase,
@@ -461,6 +526,7 @@ class StartExcursionStateHolder(
                         focusedTargetId = nextFocused,
                         nowEpochMs = nowMs,
                         errorMessage = if (sync.phase == ConnectionPhase.CONNECTED) null else state.errorMessage,
+                        isEndConfirmationVisible = state.isEndConfirmationVisible && stillHost,
                     )
                 }
             }

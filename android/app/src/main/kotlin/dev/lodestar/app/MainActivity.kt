@@ -19,15 +19,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import dev.lodestar.app.ui.theme.LodestarTheme
-import dev.lodestar.app.ui.theme.ThemeMode
+import dev.lodestar.app.ui.theme.SharedPreferencesKeyValueStore
+import dev.lodestar.app.ui.theme.ThemePreferenceController
 import dev.lodestar.app.ui.theme.shouldUseDarkTheme
 
 class MainActivity : ComponentActivity() {
+    private val themePreferences by lazy {
+        ThemePreferenceController(SharedPreferencesKeyValueStore(applicationContext))
+    }
+
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             if (ExcursionSensorController.hasLocationPermission(this) &&
@@ -44,7 +46,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val uiState by stateHolder.uiState.collectAsState()
             val isActive = uiState.activeExcursion != null
-            var themeMode by rememberSaveable { mutableStateOf(ThemeMode.SYSTEM) }
+            val themeMode by themePreferences.themeMode.collectAsState()
             val darkTheme = shouldUseDarkTheme(themeMode)
 
             LaunchedEffect(darkTheme) {
@@ -84,12 +86,18 @@ class MainActivity : ComponentActivity() {
                             onTogglePause = stateHolder::onTogglePause,
                             onRotateCode = stateHolder::onRotateJoinCode,
                             onExtendExcursion = stateHolder::onExtendExcursion,
-                            onEndExcursion = stateHolder::onEndExcursion,
+                            onRequestEndExcursion = stateHolder::onRequestEndExcursion,
+                            onDismissEndExcursionConfirmation = stateHolder::onDismissEndExcursionConfirmation,
+                            onConfirmEndExcursion = stateHolder::onConfirmEndExcursion,
                             onLeaveClick = stateHolder::onLeaveExcursion,
                             onSelectTarget = stateHolder::onSelectTarget,
-                            onCopyCode = ::copyJoinCode,
+                            onCopyCode = { code ->
+                                copyJoinCode(code)
+                                stateHolder.onJoinCodeCopied()
+                            },
                             onShareCode = ::shareJoinCode,
-                            onCycleThemeMode = { themeMode = themeMode.next() },
+                            onCycleThemeMode = { themePreferences.cycle() },
+                            onConsumeFeedback = stateHolder::onConsumeFeedback,
                         ),
                     )
                 }

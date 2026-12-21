@@ -25,4 +25,11 @@
     <string name="theme_mode_toggle">Switch theme (System, Light, Dark)</string>
     <string name="copy_join_code">Copy join code</string>
     <string name="share_join_code">Share join code</string>
+    <string name="feedback_join_code_copied">Join Code copied</string>
+    <string name="feedback_join_code_rotated">Join Code rotated</string>
+    <string name="feedback_excursion_extended">Excursion extended (+24h)</string>
+    <string name="host_end_confirm_title">End Excursion for Everyone?</string>
+    <string name="host_end_confirm_body">All Participants will be disconnected immediately and all in-memory Positions will be erased.</string>
+    <string name="host_end_confirm_action">End Excursion</string>
+    <string name="host_end_confirm_cancel">Cancel</string>
 </resources>

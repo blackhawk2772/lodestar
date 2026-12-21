@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monochrome ring for Material You themed icons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,28A26,26 0 1,1 53.99,28Z"
+        android:strokeWidth="3"
+        android:strokeColor="#FF000000" />
+    <!-- Compass diamond silhouette -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,31L61,54L54,77L47,54ZM54,50.5A3.5,3.5 0 1,0 54,57.5A3.5,3.5 0 1,0 54,50.5Z" />
+</vector>

@@ -12,6 +12,7 @@ import dev.lodestar.shared.HttpTransport
 import dev.lodestar.shared.HybridHeadingController
 import dev.lodestar.shared.LodestarClient
 import dev.lodestar.shared.MagnetometerAccuracy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -433,8 +434,274 @@ class StartExcursionStateHolderTest {
         runCurrent()
         assertEquals("2026-12-23T20:00:00Z", holder.uiState.value.activeExcursion?.expiresAt)
 
-        holder.onEndExcursion()
+        holder.onRequestEndExcursion()
+        holder.onConfirmEndExcursion()
         runCurrent()
+        assertNull(holder.uiState.value.activeExcursion)
+    }
+
+    @Test
+    fun endExcursionRequiresExplicitConfirmationBeforeCallingBackend() = runTest {
+        val backend = FakeBackend { req ->
+            when (req.path) {
+                "/v1/excursions" -> HttpResult(201, createJson())
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/sync" -> HttpResult(
+                    200,
+                    """{"v":1,"revision":1,"unchanged":false,"expires_at":"2026-12-22T20:00:00Z","participants":[{"participant_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","display_name":"Alex","is_host":true,"is_paused":false,"connected":true}],"positions":[]}""",
+                )
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/end" -> HttpResult(204, "")
+                else -> HttpResult(404, """{"error":"not found"}""")
+            }
+        }
+        val holder = StartExcursionStateHolder(client = LodestarClient(backend), scope = this)
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        runCurrent()
+
+        holder.onRequestEndExcursion()
+        assertTrue(holder.uiState.value.isEndConfirmationVisible)
+        assertEquals(0, backend.requests.count { it.path.endsWith("/end") })
+
+        holder.onDismissEndExcursionConfirmation()
+        assertFalse(holder.uiState.value.isEndConfirmationVisible)
+        assertEquals(0, backend.requests.count { it.path.endsWith("/end") })
+
+        // Confirm without requesting first is a no-op.
+        holder.onConfirmEndExcursion()
+        runCurrent()
+        assertEquals(0, backend.requests.count { it.path.endsWith("/end") })
+        assertNotNull(holder.uiState.value.activeExcursion)
+
+        holder.onRequestEndExcursion()
+        assertTrue(holder.uiState.value.isEndConfirmationVisible)
+        holder.onConfirmEndExcursion()
+        runCurrent()
+        assertFalse(holder.uiState.value.isEndConfirmationVisible)
+        assertEquals(1, backend.requests.count { it.path.endsWith("/end") })
+        assertNull(holder.uiState.value.activeExcursion)
+    }
+
+    @Test
+    fun emitsActionFeedbackForCopyRotateAndExtendAndConsumesById() = runTest {
+        val backend = FakeBackend { req ->
+            when (req.path) {
+                "/v1/excursions" -> HttpResult(201, createJson())
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/sync" -> HttpResult(
+                    200,
+                    """{"v":1,"revision":1,"unchanged":false,"expires_at":"2026-12-22T20:00:00Z","participants":[{"participant_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","display_name":"Alex","is_host":true,"is_paused":false,"connected":true}],"positions":[]}""",
+                )
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/rotate-code" -> HttpResult(200, """{"join_code":"ROT123"}""")
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/extend" -> HttpResult(200, """{"expires_at":"2026-12-23T20:00:00Z"}""")
+                else -> HttpResult(404, """{"error":"not found"}""")
+            }
+        }
+        val holder = StartExcursionStateHolder(client = LodestarClient(backend), scope = this)
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        runCurrent()
+
+        holder.onJoinCodeCopied()
+        val copied = assertNotNull(holder.uiState.value.feedbackEvent)
+        assertEquals(FeedbackKind.JOIN_CODE_COPIED, copied.kind)
+
+        holder.onRotateJoinCode()
+        runCurrent()
+        val rotated = assertNotNull(holder.uiState.value.feedbackEvent)
+        assertEquals(FeedbackKind.JOIN_CODE_ROTATED, rotated.kind)
+        assertTrue(rotated.id > copied.id)
+
+        // Consuming stale ID must not clear the newer event.
+        holder.onConsumeFeedback(copied.id)
+        assertEquals(rotated, holder.uiState.value.feedbackEvent)
+
+        holder.onExtendExcursion()
+        runCurrent()
+        val extended = assertNotNull(holder.uiState.value.feedbackEvent)
+        assertEquals(FeedbackKind.EXCURSION_EXTENDED, extended.kind)
+        assertTrue(extended.id > rotated.id)
+
+        holder.onConsumeFeedback(extended.id)
+        assertNull(holder.uiState.value.feedbackEvent)
+        holder.dispose()
+    }
+
+    @Test
+    fun doesNotEmitSuccessFeedbackWhenHostActionFails() = runTest {
+        val backend = FakeBackend { req ->
+            when (req.path) {
+                "/v1/excursions" -> HttpResult(201, createJson())
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/sync" -> HttpResult(
+                    200,
+                    """{"v":1,"revision":1,"unchanged":false,"expires_at":"2026-12-22T20:00:00Z","participants":[{"participant_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","display_name":"Alex","is_host":true,"is_paused":false,"connected":true}],"positions":[]}""",
+                )
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/rotate-code" -> HttpResult(403, """{"error":"forbidden"}""")
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/extend" -> HttpResult(500, """{"error":"server error"}""")
+                else -> HttpResult(404, """{"error":"not found"}""")
+            }
+        }
+        val holder = StartExcursionStateHolder(client = LodestarClient(backend), scope = this)
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        runCurrent()
+
+        holder.onRotateJoinCode()
+        runCurrent()
+        assertNotNull(holder.uiState.value.errorMessage)
+        assertNull(holder.uiState.value.feedbackEvent)
+
+        holder.onExtendExcursion()
+        runCurrent()
+        assertNotNull(holder.uiState.value.errorMessage)
+        assertNull(holder.uiState.value.feedbackEvent)
+        holder.dispose()
+    }
+
+    @Test
+    fun nonHostCannotRequestEndConfirmationAndDemotionAutoDismissesDialog() = runTest {
+        var syncStep = 0
+        val backend = FakeBackend { req ->
+            when (req.path) {
+                "/v1/excursions" -> HttpResult(201, createJson())
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/sync" -> {
+                    syncStep += 1
+                    val isHost = syncStep == 2
+                    HttpResult(
+                        200,
+                        """{"v":1,"revision":$syncStep,"unchanged":false,"expires_at":"2026-12-22T20:00:00Z","participants":[{"participant_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","display_name":"Alex","is_host":$isHost,"is_paused":false,"connected":true}],"positions":[]}""",
+                    )
+                }
+                else -> HttpResult(404, """{"error":"not found"}""")
+            }
+        }
+        val holder = StartExcursionStateHolder(client = LodestarClient(backend), scope = this)
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        runCurrent()
+
+        // Step 1: non-Host cannot open confirmation dialog.
+        assertFalse(holder.uiState.value.isSelfHost)
+        holder.onRequestEndExcursion()
+        assertFalse(holder.uiState.value.isEndConfirmationVisible)
+
+        // Step 2: promoted to Host -> can open confirmation dialog.
+        advanceTimeBy(4_000L)
+        runCurrent()
+        assertTrue(holder.uiState.value.isSelfHost)
+        holder.onRequestEndExcursion()
+        assertTrue(holder.uiState.value.isEndConfirmationVisible)
+
+        // Step 3: demoted while dialog is open -> auto-dismissed.
+        advanceTimeBy(4_000L)
+        runCurrent()
+        assertFalse(holder.uiState.value.isSelfHost)
+        assertFalse(holder.uiState.value.isEndConfirmationVisible)
+        holder.dispose()
+    }
+
+    @Test
+    fun failedEndExcursionKeepsExcursionActiveAndSurfacesError() = runTest {
+        val backend = FakeBackend { req ->
+            when (req.path) {
+                "/v1/excursions" -> HttpResult(201, createJson())
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/sync" -> HttpResult(
+                    200,
+                    """{"v":1,"revision":1,"unchanged":false,"expires_at":"2026-12-22T20:00:00Z","participants":[{"participant_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","display_name":"Alex","is_host":true,"is_paused":false,"connected":true}],"positions":[]}""",
+                )
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/end" -> HttpResult(500, """{"error":"end failed"}""")
+                else -> HttpResult(404, """{"error":"not found"}""")
+            }
+        }
+        val holder = StartExcursionStateHolder(client = LodestarClient(backend), scope = this)
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        runCurrent()
+
+        holder.onRequestEndExcursion()
+        holder.onConfirmEndExcursion()
+        runCurrent()
+
+        assertFalse(holder.uiState.value.isEndConfirmationVisible)
+        assertNotNull(holder.uiState.value.activeExcursion)
+        assertEquals("end failed", holder.uiState.value.errorMessage)
+        holder.dispose()
+    }
+
+    @Test
+    fun confirmEndExcursionCancelsInFlightRotateAndEndsExcursion() = runTest {
+        val rotateGate = CompletableDeferred<HttpResult>()
+        val requestedPaths = mutableListOf<String>()
+        val transport = object : HttpTransport {
+            override suspend fun execute(request: HttpRequest): HttpResult {
+                requestedPaths.add(request.path)
+                return when (request.path) {
+                    "/v1/excursions" -> HttpResult(201, createJson())
+                    "/v1/excursions/11111111-2222-4333-8444-555555555555/sync" -> HttpResult(
+                        200,
+                        """{"v":1,"revision":1,"unchanged":false,"expires_at":"2026-12-22T20:00:00Z","participants":[{"participant_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","display_name":"Alex","is_host":true,"is_paused":false,"connected":true}],"positions":[]}""",
+                    )
+                    "/v1/excursions/11111111-2222-4333-8444-555555555555/rotate-code" -> rotateGate.await()
+                    "/v1/excursions/11111111-2222-4333-8444-555555555555/end" -> HttpResult(204, "")
+                    else -> HttpResult(404, """{"error":"not found"}""")
+                }
+            }
+        }
+        val holder = StartExcursionStateHolder(client = LodestarClient(transport), scope = this)
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        runCurrent()
+
+        holder.onRotateJoinCode()
+        runCurrent()
+        assertTrue(requestedPaths.any { it.endsWith("/rotate-code") })
+
+        holder.onRequestEndExcursion()
+        holder.onConfirmEndExcursion()
+        runCurrent()
+
+        assertTrue(requestedPaths.any { it.endsWith("/end") })
+        assertNull(holder.uiState.value.activeExcursion)
+        assertFalse(holder.uiState.value.isEndConfirmationVisible)
+        rotateGate.cancel()
+        holder.dispose()
+    }
+
+    @Test
+    fun leaveClearsFeedbackAndConfirmationAndIdleCopyEmitsNothing() = runTest {
+        val backend = FakeBackend { req ->
+            when (req.path) {
+                "/v1/excursions" -> HttpResult(201, createJson())
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/sync" -> HttpResult(
+                    200,
+                    """{"v":1,"revision":1,"unchanged":false,"expires_at":"2026-12-22T20:00:00Z","participants":[{"participant_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","display_name":"Alex","is_host":true,"is_paused":false,"connected":true}],"positions":[]}""",
+                )
+                "/v1/excursions/11111111-2222-4333-8444-555555555555/leave" -> HttpResult(204, "")
+                else -> HttpResult(404, """{"error":"not found"}""")
+            }
+        }
+        val holder = StartExcursionStateHolder(client = LodestarClient(backend), scope = this)
+        // Idle copy emits nothing.
+        holder.onJoinCodeCopied()
+        assertNull(holder.uiState.value.feedbackEvent)
+
+        holder.onDisplayNameChange("Alex")
+        holder.onStartExcursion()
+        runCurrent()
+
+        // Consecutive identical feedback events get strictly increasing IDs.
+        holder.onJoinCodeCopied()
+        val first = assertNotNull(holder.uiState.value.feedbackEvent)
+        holder.onJoinCodeCopied()
+        val second = assertNotNull(holder.uiState.value.feedbackEvent)
+        assertEquals(FeedbackKind.JOIN_CODE_COPIED, second.kind)
+        assertTrue(second.id > first.id)
+
+        holder.onRequestEndExcursion()
+        assertTrue(holder.uiState.value.isEndConfirmationVisible)
+
+        holder.onLeaveExcursion()
+        runCurrent()
+        assertNull(holder.uiState.value.feedbackEvent)
+        assertFalse(holder.uiState.value.isEndConfirmationVisible)
         assertNull(holder.uiState.value.activeExcursion)
     }
 

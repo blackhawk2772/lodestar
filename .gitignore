@@ -34,6 +34,8 @@ skills-lock.json
 **/build/
 local.properties
 *.iml
+*.jks
+*.keystore
 
 # Python
 **/__pycache__/
