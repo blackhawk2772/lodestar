@@ -22,4 +22,7 @@
     <string name="host_controls_extend">Extend Excursion (+24h)</string>
     <string name="host_controls_end">End Excursion for Everyone</string>
     <string name="host_controls_close">Close</string>
+    <string name="theme_mode_toggle">Switch theme (System, Light, Dark)</string>
+    <string name="copy_join_code">Copy join code</string>
+    <string name="share_join_code">Share join code</string>
 </resources>

@@ -6,17 +6,26 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import dev.lodestar.app.ui.theme.LodestarTheme
+import dev.lodestar.app.ui.theme.ThemeMode
+import dev.lodestar.app.ui.theme.shouldUseDarkTheme
 
 class MainActivity : ComponentActivity() {
     private val permissionLauncher =
@@ -30,10 +39,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val stateHolder = ExcursionRuntime.stateHolder
         setContent {
             val uiState by stateHolder.uiState.collectAsState()
             val isActive = uiState.activeExcursion != null
+            var themeMode by rememberSaveable { mutableStateOf(ThemeMode.SYSTEM) }
+            val darkTheme = shouldUseDarkTheme(themeMode)
+
+            LaunchedEffect(darkTheme) {
+                val style = if (darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
 
             LaunchedEffect(isActive) {
                 if (isActive) {
@@ -50,10 +71,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme {
-                Surface {
+            LodestarTheme(darkTheme = darkTheme) {
+                Surface(color = MaterialTheme.colorScheme.background) {
                     LodestarStartFlow(
                         uiState = uiState,
+                        themeMode = themeMode,
                         actions = ExcursionActions(
                             onSelectMode = stateHolder::onSelectMode,
                             onDisplayNameChange = stateHolder::onDisplayNameChange,
@@ -67,6 +89,7 @@ class MainActivity : ComponentActivity() {
                             onSelectTarget = stateHolder::onSelectTarget,
                             onCopyCode = ::copyJoinCode,
                             onShareCode = ::shareJoinCode,
+                            onCycleThemeMode = { themeMode = themeMode.next() },
                         ),
                     )
                 }
