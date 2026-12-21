@@ -7,7 +7,6 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
 use uuid::Uuid;
 
 const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -20,9 +19,9 @@ const FAILED_JOIN_WINDOW_SECS: i64 = 60;
 const MAX_FAILED_JOINS_PER_WINDOW: usize = 5;
 const POSITION_TTL_SECS: i64 = 3_600;
 const DISCONNECT_GRACE_SECS: i64 = 45 * 60;
-const WS_POSITION_WINDOW_SECS: i64 = 10;
-const MAX_POSITION_UPDATES_PER_WINDOW: usize = 10;
-const BROADCAST_CAPACITY: usize = 128;
+const ONLINE_WINDOW_SECS: i64 = 90;
+const SYNC_RATE_WINDOW_SECS: i64 = 10;
+const MAX_SYNCS_PER_WINDOW: usize = 10;
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;
@@ -41,6 +40,7 @@ impl Clock for SystemClock {
 pub enum DomainError {
     InvalidDisplayName,
     InvalidPosition,
+    UnsupportedVersion,
     ExcursionNotFound,
     ExcursionFull,
     RateLimited,
@@ -53,6 +53,7 @@ impl DomainError {
         match self {
             DomainError::InvalidDisplayName => "invalid_display_name",
             DomainError::InvalidPosition => "invalid_position",
+            DomainError::UnsupportedVersion => "unsupported_version",
             DomainError::ExcursionNotFound => "excursion_not_found",
             DomainError::ExcursionFull => "excursion_full",
             DomainError::RateLimited => "rate_limited",
@@ -145,12 +146,15 @@ impl fmt::Debug for PositionView {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize)]
 pub struct PositionInput {
     pub lat: f64,
     pub lng: f64,
+    #[serde(default)]
     pub alt_m: Option<f64>,
+    #[serde(default)]
     pub heading_deg: Option<f64>,
+    #[serde(default)]
     pub accuracy_m: Option<f64>,
     pub recorded_at: Timestamp,
 }
@@ -194,271 +198,58 @@ impl fmt::Debug for PositionInput {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ClientEvent {
-    PositionUpdate {
-        v: u8,
-        lat: f64,
-        lng: f64,
-        #[serde(default)]
-        alt_m: Option<f64>,
-        #[serde(default)]
-        heading_deg: Option<f64>,
-        #[serde(default)]
-        accuracy_m: Option<f64>,
-        recorded_at: Timestamp,
-    },
-    SetPaused {
-        v: u8,
-        paused: bool,
-    },
+pub struct SyncInput {
+    pub v: u8,
+    #[serde(default)]
+    pub position: Option<PositionInput>,
+    #[serde(default)]
+    pub is_paused: Option<bool>,
+    #[serde(default)]
+    pub since_revision: Option<u64>,
 }
 
-impl fmt::Debug for ClientEvent {
+impl fmt::Debug for SyncInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ClientEvent::PositionUpdate { v, recorded_at, .. } => f
-                .debug_struct("PositionUpdate")
-                .field("v", v)
-                .field("lat", &"[REDACTED]")
-                .field("lng", &"[REDACTED]")
-                .field("recorded_at", recorded_at)
-                .finish(),
-            ClientEvent::SetPaused { v, paused } => f
-                .debug_struct("SetPaused")
-                .field("v", v)
-                .field("paused", paused)
-                .finish(),
-        }
+        f.debug_struct("SyncInput")
+            .field("v", &self.v)
+            .field("position", &self.position)
+            .field("is_paused", &self.is_paused)
+            .field("since_revision", &self.since_revision)
+            .finish()
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ParticipantView {
+pub struct SyncParticipantView {
     pub participant_id: Uuid,
     pub display_name: String,
     pub is_host: bool,
+    pub is_paused: bool,
+    pub connected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ServerEvent {
-    Snapshot {
-        v: u8,
-        excursion_id: Uuid,
-        self_participant_id: Uuid,
-        participants: Vec<ParticipantView>,
-        positions: Vec<PositionView>,
-    },
-    ParticipantJoined {
-        v: u8,
-        participant: ParticipantView,
-    },
-    ParticipantLeft {
-        v: u8,
-        participant_id: Uuid,
-    },
-    HostChanged {
-        v: u8,
-        host_participant_id: Uuid,
-    },
-    ExcursionEnded {
-        v: u8,
-        excursion_id: Uuid,
-    },
-    PositionBroadcast {
-        v: u8,
-        position: PositionView,
-    },
-    Error {
-        v: u8,
-        code: &'static str,
-        message: &'static str,
-    },
+pub struct SyncOutput {
+    pub v: u8,
+    pub revision: u64,
+    pub unchanged: bool,
+    pub expires_at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excursion_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_participant_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_participant_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participants: Option<Vec<SyncParticipantView>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positions: Option<Vec<PositionView>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RateLimitKey([u8; 32]);
-
-pub struct WsConnectionHandle {
-    excursion_id: Uuid,
-    participant_id: Uuid,
-    store: ExcursionStore,
-    initial_snapshot: Option<ServerEvent>,
-    rx: broadcast::Receiver<ServerEvent>,
-}
-
-impl WsConnectionHandle {
-    pub fn participant_id(&self) -> Uuid {
-        self.participant_id
-    }
-
-    /// Parses and handles an inbound WebSocket text frame.
-    /// Enforces the per-participant WS frame rate limit *before* parsing or bounds validation
-    /// so malformed or invalid frames cannot bypass rate limiting.
-    pub fn handle_client_text(&self, raw: &str) -> Option<ServerEvent> {
-        if let Err(err) = self
-            .store
-            .check_ws_frame_rate(self.excursion_id, self.participant_id)
-        {
-            return Some(match err {
-                DomainError::RateLimited => ServerEvent::Error {
-                    v: 1,
-                    code: err.code(),
-                    message: "position update rate limit exceeded",
-                },
-                _ => ServerEvent::Error {
-                    v: 1,
-                    code: DomainError::ExcursionNotFound.code(),
-                    message: "excursion is no longer active",
-                },
-            });
-        }
-
-        let Ok(event) = serde_json::from_str::<ClientEvent>(raw) else {
-            return Some(ServerEvent::Error {
-                v: 1,
-                code: "invalid_message",
-                message: "invalid client message",
-            });
-        };
-
-        match event {
-            ClientEvent::PositionUpdate {
-                v,
-                lat,
-                lng,
-                alt_m,
-                heading_deg,
-                accuracy_m,
-                recorded_at,
-            } => {
-                if v != 1 {
-                    return Some(ServerEvent::Error {
-                        v: 1,
-                        code: "invalid_position",
-                        message: "unsupported protocol version",
-                    });
-                }
-                let input = PositionInput {
-                    lat,
-                    lng,
-                    alt_m,
-                    heading_deg,
-                    accuracy_m,
-                    recorded_at,
-                };
-                match self
-                    .store
-                    .update_position(self.excursion_id, self.participant_id, input)
-                {
-                    Ok(()) => None,
-                    Err(err @ DomainError::InvalidPosition) => Some(ServerEvent::Error {
-                        v: 1,
-                        code: err.code(),
-                        message: "position coordinates or metadata are out of bounds",
-                    }),
-                    Err(_) => Some(ServerEvent::Error {
-                        v: 1,
-                        code: DomainError::ExcursionNotFound.code(),
-                        message: "excursion is no longer active",
-                    }),
-                }
-            }
-            ClientEvent::SetPaused { v, paused } => {
-                if v != 1 {
-                    return Some(ServerEvent::Error {
-                        v: 1,
-                        code: "invalid_message",
-                        message: "unsupported protocol version",
-                    });
-                }
-                match self
-                    .store
-                    .set_paused(self.excursion_id, self.participant_id, paused)
-                {
-                    Ok(snapshot_opt) => snapshot_opt,
-                    Err(_) => Some(ServerEvent::Error {
-                        v: 1,
-                        code: DomainError::ExcursionNotFound.code(),
-                        message: "excursion is no longer active",
-                    }),
-                }
-            }
-        }
-    }
-
-    /// Returns the next event for this connection, starting with the initial `Snapshot`,
-    /// filtering out self-echoed events and outbound `PositionBroadcast`s while paused,
-    /// and resyncing with a fresh `Snapshot` if the broadcast channel lags.
-    /// Cancel-safe for use inside `tokio::select!`.
-    pub async fn next_event(&mut self) -> Option<ServerEvent> {
-        if let Some(snapshot) = self.initial_snapshot.take() {
-            return Some(snapshot);
-        }
-
-        loop {
-            match self.rx.recv().await {
-                Ok(ev) => {
-                    if matches!(ev, ServerEvent::ExcursionEnded { .. }) {
-                        return Some(ev);
-                    }
-                    if let ServerEvent::ParticipantLeft { participant_id, .. } = &ev {
-                        if *participant_id == self.participant_id {
-                            return None;
-                        }
-                    }
-                    if should_skip_self_event(&ev, self.participant_id) {
-                        continue;
-                    }
-                    match self
-                        .store
-                        .participant_membership(self.excursion_id, self.participant_id)
-                    {
-                        MembershipState::Removed => return None,
-                        MembershipState::Paused
-                            if matches!(ev, ServerEvent::PositionBroadcast { .. }) =>
-                        {
-                            continue;
-                        }
-                        _ => {}
-                    }
-                    return Some(ev);
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    return self
-                        .store
-                        .build_snapshot(self.excursion_id, self.participant_id);
-                }
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    }
-}
-
-impl Drop for WsConnectionHandle {
-    fn drop(&mut self) {
-        self.store
-            .disconnect_ws(self.excursion_id, self.participant_id);
-    }
-}
-
-fn should_skip_self_event(event: &ServerEvent, self_id: Uuid) -> bool {
-    matches!(
-        event,
-        ServerEvent::ParticipantJoined { participant, .. } if participant.participant_id == self_id
-    ) || matches!(
-        event,
-        ServerEvent::PositionBroadcast { position, .. } if position.target_id == self_id
-    )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MembershipState {
-    Active,
-    Paused,
-    Removed,
-}
 
 struct ParticipantRecord {
     id: Uuid,
@@ -466,23 +257,24 @@ struct ParticipantRecord {
     token_hash: [u8; 32],
     is_paused: bool,
     joined_at: Timestamp,
-    active_connections: usize,
-    disconnected_at: Option<Timestamp>,
-    position_update_timestamps: Vec<Timestamp>,
+    last_seen_at: Timestamp,
+    was_online: bool,
+    sync_timestamps: Vec<Timestamp>,
 }
 
 impl ParticipantRecord {
     fn is_grace_expired(&self, now: Timestamp) -> bool {
-        if self.active_connections > 0 {
-            return false;
-        }
-        let Some(disconnected_at) = self.disconnected_at else {
-            return false;
-        };
         let cutoff = now
             .checked_sub(SignedDuration::from_secs(DISCONNECT_GRACE_SECS))
             .expect("valid disconnect grace cutoff");
-        disconnected_at <= cutoff
+        self.last_seen_at <= cutoff
+    }
+
+    fn is_online(&self, now: Timestamp) -> bool {
+        let cutoff = now
+            .checked_sub(SignedDuration::from_secs(ONLINE_WINDOW_SECS))
+            .expect("valid online window cutoff");
+        self.last_seen_at >= cutoff
     }
 }
 
@@ -490,10 +282,45 @@ struct ExcursionRecord {
     id: Uuid,
     join_code: String,
     host_participant_id: Uuid,
+    revision: u64,
     expires_at: Timestamp,
     participants: HashMap<Uuid, ParticipantRecord>,
     positions: HashMap<Uuid, PositionView>,
-    tx: broadcast::Sender<ServerEvent>,
+}
+
+impl ExcursionRecord {
+    /// Evicts grace-expired Participants and expired Positions, bumping `revision` if anything changed.
+    fn prune_expired(&mut self, now: Timestamp) -> (usize, usize) {
+        let expired_participants = reconcile_expired_participants(self, now);
+        let position_cutoff = now
+            .checked_sub(SignedDuration::from_secs(POSITION_TTL_SECS))
+            .expect("valid position cutoff");
+        let before_pos = self.positions.len();
+        self.positions
+            .retain(|_, pos| pos.server_received_at > position_cutoff);
+        let expired_positions = before_pos - self.positions.len();
+        if expired_positions > 0 {
+            self.revision += 1;
+        }
+        (expired_participants, expired_positions)
+    }
+
+    /// Detects any Participant whose `connected` status crossed `ONLINE_WINDOW_SECS`
+    /// since the last reconciliation, updating `was_online` and bumping `revision`.
+    fn reconcile_online_transitions(&mut self, now: Timestamp) -> bool {
+        let mut changed = false;
+        for participant in self.participants.values_mut() {
+            let online = participant.is_online(now);
+            if online != participant.was_online {
+                participant.was_online = online;
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision += 1;
+        }
+        changed
+    }
 }
 
 #[derive(Default)]
@@ -550,6 +377,23 @@ impl ExcursionStore {
         (active, store.excursions_created_total)
     }
 
+    pub fn active_participant_count(&self) -> usize {
+        let now = self.clock.now();
+        let store = self.inner.read().expect("excursion store lock poisoned");
+        store
+            .excursions
+            .values()
+            .filter(|excursion| now < excursion.expires_at)
+            .map(|excursion| {
+                excursion
+                    .participants
+                    .values()
+                    .filter(|p| p.is_online(now))
+                    .count()
+            })
+            .sum()
+    }
+
     pub fn create_excursion(&self, display_name: &str) -> Result<CreatedExcursion, DomainError> {
         let trimmed = validate_display_name(display_name)?;
 
@@ -571,24 +415,22 @@ impl ExcursionStore {
             token_hash,
             is_paused: false,
             joined_at: now,
-            active_connections: 0,
-            disconnected_at: Some(now),
-            position_update_timestamps: Vec::new(),
+            last_seen_at: now,
+            was_online: true,
+            sync_timestamps: Vec::new(),
         };
 
         let mut participants = HashMap::new();
         participants.insert(participant_id, host);
 
-        let (tx, _rx) = broadcast::channel(BROADCAST_CAPACITY);
-
         let record = ExcursionRecord {
             id: excursion_id,
             join_code: join_code.clone(),
             host_participant_id: participant_id,
+            revision: 1,
             expires_at,
             participants,
             positions: HashMap::new(),
-            tx,
         };
 
         store
@@ -655,20 +497,12 @@ impl ExcursionStore {
             token_hash,
             is_paused: false,
             joined_at: now,
-            active_connections: 0,
-            disconnected_at: Some(now),
-            position_update_timestamps: Vec::new(),
+            last_seen_at: now,
+            was_online: true,
+            sync_timestamps: Vec::new(),
         };
         excursion.participants.insert(participant_id, participant);
-
-        let _ = excursion.tx.send(ServerEvent::ParticipantJoined {
-            v: 1,
-            participant: ParticipantView {
-                participant_id,
-                display_name: trimmed.to_string(),
-                is_host: false,
-            },
-        });
+        excursion.revision += 1;
 
         Ok(JoinedExcursion {
             excursion_id,
@@ -678,190 +512,112 @@ impl ExcursionStore {
         })
     }
 
-    pub fn connect_ws(
+    pub fn sync_excursion(
         &self,
         excursion_id: Uuid,
         session_token: &str,
-    ) -> Result<WsConnectionHandle, DomainError> {
+        req: SyncInput,
+    ) -> Result<SyncOutput, DomainError> {
+        if req.v != 1 {
+            return Err(DomainError::UnsupportedVersion);
+        }
+        // Validate uploaded position BEFORE acquiring/mutating any store state.
+        if let Some(ref pos) = req.position {
+            pos.validate()?;
+        }
+
         let provided_hash: [u8; 32] = Sha256::digest(session_token.as_bytes()).into();
         let now = self.clock.now();
 
         let mut store = self.inner.write().expect("excursion store lock poisoned");
-        if evict_if_empty_or_expired(&mut store, excursion_id, now) {
-            return Err(DomainError::ExcursionNotFound);
+        let (excursion, caller_id) =
+            authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, false)?;
+
+        // Enforce per-session sync rate limit before mutating participant state.
+        let rate_cutoff = now
+            .checked_sub(SignedDuration::from_secs(SYNC_RATE_WINDOW_SECS))
+            .expect("valid sync rate limit cutoff");
+        {
+            let caller = excursion
+                .participants
+                .get_mut(&caller_id)
+                .ok_or(DomainError::Unauthorized)?;
+            caller.sync_timestamps.retain(|ts| *ts > rate_cutoff);
+            if caller.sync_timestamps.len() >= MAX_SYNCS_PER_WINDOW {
+                return Err(DomainError::RateLimited);
+            }
+            caller.sync_timestamps.push(now);
+            caller.last_seen_at = now;
         }
 
-        let excursion = store
-            .excursions
-            .get_mut(&excursion_id)
-            .expect("excursion checked above");
+        let (_, expired_positions) = excursion.prune_expired(now);
+        let online_changed = excursion.reconcile_online_transitions(now);
 
-        let self_participant = excursion
-            .participants
-            .values_mut()
-            .find(|p| constant_time_eq(&p.token_hash, &provided_hash))
-            .ok_or(DomainError::Unauthorized)?;
-
-        self_participant.active_connections += 1;
-        self_participant.disconnected_at = None;
-        let self_participant_id = self_participant.id;
-        let rx = excursion.tx.subscribe();
-        let snapshot = snapshot_for_excursion(excursion, self_participant_id, now);
-
-        Ok(WsConnectionHandle {
-            excursion_id,
-            participant_id: self_participant_id,
-            store: self.clone(),
-            initial_snapshot: Some(snapshot),
-            rx,
-        })
-    }
-
-    fn disconnect_ws(&self, excursion_id: Uuid, participant_id: Uuid) {
-        let now = self.clock.now();
-        let Ok(mut store) = self.inner.write() else {
-            return;
+        let mut pause_flipped = false;
+        let caller_paused = {
+            let caller = excursion
+                .participants
+                .get_mut(&caller_id)
+                .ok_or(DomainError::Unauthorized)?;
+            if let Some(next_paused) = req.is_paused {
+                if caller.is_paused != next_paused {
+                    caller.is_paused = next_paused;
+                    pause_flipped = true;
+                }
+            }
+            caller.is_paused
         };
-        let Some(excursion) = store.excursions.get_mut(&excursion_id) else {
-            return;
-        };
-        let Some(participant) = excursion.participants.get_mut(&participant_id) else {
-            return;
-        };
-        participant.active_connections = participant.active_connections.saturating_sub(1);
-        if participant.active_connections == 0 {
-            participant.disconnected_at = Some(now);
-        }
-    }
 
-    fn check_ws_frame_rate(
-        &self,
-        excursion_id: Uuid,
-        participant_id: Uuid,
-    ) -> Result<(), DomainError> {
-        let now = self.clock.now();
-        let mut store = self.inner.write().expect("excursion store lock poisoned");
-        let excursion = store
-            .excursions
-            .get_mut(&excursion_id)
-            .ok_or(DomainError::ExcursionNotFound)?;
-
-        if now >= excursion.expires_at {
-            return Err(DomainError::ExcursionNotFound);
+        let mut position_updated = false;
+        if !caller_paused {
+            if let Some(input) = req.position {
+                let position = PositionView {
+                    target_id: caller_id,
+                    target_kind: TargetKind::Participant,
+                    lat: input.lat,
+                    lng: input.lng,
+                    alt_m: input.alt_m,
+                    heading_deg: input.heading_deg,
+                    accuracy_m: input.accuracy_m,
+                    recorded_at: input.recorded_at,
+                    server_received_at: now,
+                };
+                excursion.positions.insert(caller_id, position);
+                position_updated = true;
+            }
         }
 
-        reconcile_expired_participants(excursion, now);
-
-        let participant = excursion
-            .participants
-            .get_mut(&participant_id)
-            .ok_or(DomainError::Unauthorized)?;
-
-        let cutoff = now
-            .checked_sub(SignedDuration::from_secs(WS_POSITION_WINDOW_SECS))
-            .expect("valid rate limit cutoff");
-        participant
-            .position_update_timestamps
-            .retain(|ts| *ts > cutoff);
-        if participant.position_update_timestamps.len() >= MAX_POSITION_UPDATES_PER_WINDOW {
-            return Err(DomainError::RateLimited);
-        }
-        participant.position_update_timestamps.push(now);
-        Ok(())
-    }
-
-    fn participant_membership(&self, excursion_id: Uuid, participant_id: Uuid) -> MembershipState {
-        let Ok(store) = self.inner.read() else {
-            return MembershipState::Removed;
-        };
-        let Some(excursion) = store.excursions.get(&excursion_id) else {
-            return MembershipState::Removed;
-        };
-        match excursion.participants.get(&participant_id) {
-            None => MembershipState::Removed,
-            Some(p) if p.is_paused => MembershipState::Paused,
-            Some(_) => MembershipState::Active,
-        }
-    }
-
-    fn set_paused(
-        &self,
-        excursion_id: Uuid,
-        participant_id: Uuid,
-        paused: bool,
-    ) -> Result<Option<ServerEvent>, DomainError> {
-        let now = self.clock.now();
-        let mut store = self.inner.write().expect("excursion store lock poisoned");
-        let excursion = store
-            .excursions
-            .get_mut(&excursion_id)
-            .ok_or(DomainError::ExcursionNotFound)?;
-
-        if now >= excursion.expires_at {
-            return Err(DomainError::ExcursionNotFound);
+        if pause_flipped || position_updated {
+            excursion.revision += 1;
         }
 
-        reconcile_expired_participants(excursion, now);
+        let unchanged = expired_positions == 0
+            && !online_changed
+            && !pause_flipped
+            && !position_updated
+            && req.since_revision == Some(excursion.revision);
 
-        let participant = excursion
-            .participants
-            .get_mut(&participant_id)
-            .ok_or(DomainError::Unauthorized)?;
-        participant.is_paused = paused;
-
-        if paused {
-            Ok(None)
-        } else {
-            Ok(Some(snapshot_for_excursion(excursion, participant_id, now)))
-        }
-    }
-
-    fn update_position(
-        &self,
-        excursion_id: Uuid,
-        participant_id: Uuid,
-        input: PositionInput,
-    ) -> Result<(), DomainError> {
-        input.validate()?;
-        let now = self.clock.now();
-
-        let mut store = self.inner.write().expect("excursion store lock poisoned");
-        let excursion = store
-            .excursions
-            .get_mut(&excursion_id)
-            .ok_or(DomainError::ExcursionNotFound)?;
-
-        if now >= excursion.expires_at {
-            return Err(DomainError::ExcursionNotFound);
+        if unchanged {
+            return Ok(SyncOutput {
+                v: 1,
+                revision: excursion.revision,
+                unchanged: true,
+                expires_at: excursion.expires_at,
+                excursion_id: None,
+                self_participant_id: None,
+                host_participant_id: None,
+                join_code: None,
+                participants: None,
+                positions: None,
+            });
         }
 
-        let participant = excursion
-            .participants
-            .get(&participant_id)
-            .ok_or(DomainError::Unauthorized)?;
-
-        if participant.is_paused {
-            return Ok(());
-        }
-
-        let position = PositionView {
-            target_id: participant_id,
-            target_kind: TargetKind::Participant,
-            lat: input.lat,
-            lng: input.lng,
-            alt_m: input.alt_m,
-            heading_deg: input.heading_deg,
-            accuracy_m: input.accuracy_m,
-            recorded_at: input.recorded_at,
-            server_received_at: now,
-        };
-        excursion.positions.insert(participant_id, position.clone());
-
-        let _ = excursion
-            .tx
-            .send(ServerEvent::PositionBroadcast { v: 1, position });
-
-        Ok(())
+        Ok(build_sync_snapshot(
+            excursion,
+            caller_id,
+            caller_paused,
+            now,
+        ))
     }
 
     pub fn rotate_join_code(
@@ -884,6 +640,7 @@ impl ExcursionStore {
         store.join_code_index.insert(new_code.clone(), excursion_id);
         if let Some(excursion) = store.excursions.get_mut(&excursion_id) {
             excursion.join_code = new_code.clone();
+            excursion.revision += 1;
         }
         Ok(new_code)
     }
@@ -908,6 +665,7 @@ impl ExcursionStore {
             .checked_add(SignedDuration::from_hours(DEFAULT_EXCURSION_TTL_HOURS))
             .expect("valid extended expiry timestamp");
         excursion.expires_at = proposed.min(max_expires_at);
+        excursion.revision += 1;
         Ok(excursion.expires_at)
     }
 
@@ -923,9 +681,6 @@ impl ExcursionStore {
         let join_code = {
             let (excursion, _) =
                 authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, true)?;
-            let _ = excursion
-                .tx
-                .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
             excursion.join_code.clone()
         };
 
@@ -948,11 +703,7 @@ impl ExcursionStore {
                 authorize_excursion_mut(&mut store, excursion_id, &provided_hash, now, false)?;
             excursion.participants.remove(&caller);
             excursion.positions.remove(&caller);
-
-            let _ = excursion.tx.send(ServerEvent::ParticipantLeft {
-                v: 1,
-                participant_id: caller,
-            });
+            excursion.revision += 1;
 
             if excursion.participants.is_empty() {
                 Some(excursion.join_code.clone())
@@ -973,9 +724,6 @@ impl ExcursionStore {
 
     pub fn reap_expired(&self) -> ReapSummary {
         let now = self.clock.now();
-        let position_cutoff = now
-            .checked_sub(SignedDuration::from_secs(POSITION_TTL_SECS))
-            .expect("valid position cutoff");
         let failed_join_cutoff = now
             .checked_sub(SignedDuration::from_secs(FAILED_JOIN_WINDOW_SECS))
             .expect("valid failed join cutoff");
@@ -986,27 +734,21 @@ impl ExcursionStore {
         let mut excursions_to_remove: Vec<(Uuid, String)> = Vec::new();
         for (&excursion_id, excursion) in store.excursions.iter_mut() {
             if now >= excursion.expires_at {
-                let _ = excursion
-                    .tx
-                    .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
                 excursions_to_remove.push((excursion_id, excursion.join_code.clone()));
                 summary.expired_excursions += 1;
                 continue;
             }
 
-            summary.expired_participants += reconcile_expired_participants(excursion, now);
+            let (expired_participants, expired_positions) = excursion.prune_expired(now);
+            summary.expired_participants += expired_participants;
+            summary.expired_positions += expired_positions;
 
             if excursion.participants.is_empty() {
                 excursions_to_remove.push((excursion_id, excursion.join_code.clone()));
                 summary.expired_excursions += 1;
-                continue;
+            } else {
+                excursion.reconcile_online_transitions(now);
             }
-
-            let before_pos = excursion.positions.len();
-            excursion
-                .positions
-                .retain(|_, pos| pos.server_received_at > position_cutoff);
-            summary.expired_positions += before_pos - excursion.positions.len();
         }
 
         for (excursion_id, join_code) in excursions_to_remove {
@@ -1044,17 +786,6 @@ impl ExcursionStore {
             }
         })
     }
-
-    fn build_snapshot(&self, excursion_id: Uuid, self_participant_id: Uuid) -> Option<ServerEvent> {
-        let now = self.clock.now();
-        let store = self.inner.read().expect("excursion store lock poisoned");
-        let excursion = store.excursions.get(&excursion_id)?;
-        if now >= excursion.expires_at || !excursion.participants.contains_key(&self_participant_id)
-        {
-            return None;
-        }
-        Some(snapshot_for_excursion(excursion, self_participant_id, now))
-    }
 }
 
 fn evict_if_empty_or_expired(store: &mut StoreInner, excursion_id: Uuid, now: Timestamp) -> bool {
@@ -1062,9 +793,6 @@ fn evict_if_empty_or_expired(store: &mut StoreInner, excursion_id: Uuid, now: Ti
         None => return true,
         Some(excursion) => {
             if now >= excursion.expires_at {
-                let _ = excursion
-                    .tx
-                    .send(ServerEvent::ExcursionEnded { v: 1, excursion_id });
                 true
             } else {
                 reconcile_expired_participants(excursion, now);
@@ -1122,14 +850,10 @@ fn promote_earliest_host(excursion: &mut ExcursionRecord) {
         .map(|p| p.id)
     {
         excursion.host_participant_id = new_host_id;
-        let _ = excursion.tx.send(ServerEvent::HostChanged {
-            v: 1,
-            host_participant_id: new_host_id,
-        });
     }
 }
 
-/// Evicts grace-expired Participants and their Positions, broadcasts `ParticipantLeft`,
+/// Evicts grace-expired Participants and their Positions, increments revision,
 /// and auto-promotes the earliest remaining Participant to Host if the Host was evicted.
 fn reconcile_expired_participants(excursion: &mut ExcursionRecord, now: Timestamp) -> usize {
     let expired: Vec<Uuid> = excursion
@@ -1141,10 +865,9 @@ fn reconcile_expired_participants(excursion: &mut ExcursionRecord, now: Timestam
     for id in &expired {
         excursion.participants.remove(id);
         excursion.positions.remove(id);
-        let _ = excursion.tx.send(ServerEvent::ParticipantLeft {
-            v: 1,
-            participant_id: *id,
-        });
+    }
+    if !expired.is_empty() {
+        excursion.revision += 1;
     }
     excursion.positions.retain(|target_id, pos| {
         pos.target_kind != TargetKind::Participant || excursion.participants.contains_key(target_id)
@@ -1159,61 +882,51 @@ fn reconcile_expired_participants(excursion: &mut ExcursionRecord, now: Timestam
     expired.len()
 }
 
-fn snapshot_for_excursion(
+fn build_sync_snapshot(
     excursion: &ExcursionRecord,
-    self_participant_id: Uuid,
+    caller_id: Uuid,
+    caller_paused: bool,
     now: Timestamp,
-) -> ServerEvent {
-    let mut sorted: Vec<&ParticipantRecord> = excursion
-        .participants
-        .values()
-        .filter(|p| !p.is_grace_expired(now))
-        .collect();
-    sorted.sort_by_key(|p| p.joined_at);
+) -> SyncOutput {
+    let mut sorted: Vec<&ParticipantRecord> = excursion.participants.values().collect();
+    sorted.sort_by_key(|p| (p.joined_at, p.id));
 
     let participants = sorted
         .into_iter()
-        .map(|p| ParticipantView {
+        .map(|p| SyncParticipantView {
             participant_id: p.id,
             display_name: p.display_name.clone(),
             is_host: p.id == excursion.host_participant_id,
+            is_paused: p.is_paused,
+            connected: p.is_online(now),
         })
         .collect();
 
-    let recipient_paused = excursion
-        .participants
-        .get(&self_participant_id)
-        .is_some_and(|p| p.is_paused);
-
-    let positions: Vec<PositionView> = if recipient_paused {
+    let positions = if caller_paused {
         Vec::new()
     } else {
-        let position_cutoff = now
-            .checked_sub(SignedDuration::from_secs(POSITION_TTL_SECS))
-            .expect("valid position cutoff");
-        let mut out: Vec<PositionView> = excursion
-            .positions
-            .values()
-            .filter(|pos| {
-                pos.server_received_at > position_cutoff
-                    && (pos.target_kind != TargetKind::Participant
-                        || excursion
-                            .participants
-                            .get(&pos.target_id)
-                            .is_some_and(|p| !p.is_grace_expired(now)))
-            })
-            .cloned()
-            .collect();
+        let mut out: Vec<PositionView> = excursion.positions.values().cloned().collect();
         out.sort_by_key(|p| p.target_id);
         out
     };
 
-    ServerEvent::Snapshot {
+    let join_code = if caller_id == excursion.host_participant_id {
+        Some(excursion.join_code.clone())
+    } else {
+        None
+    };
+
+    SyncOutput {
         v: 1,
-        excursion_id: excursion.id,
-        self_participant_id,
-        participants,
-        positions,
+        revision: excursion.revision,
+        unchanged: false,
+        expires_at: excursion.expires_at,
+        excursion_id: Some(excursion.id),
+        self_participant_id: Some(caller_id),
+        host_participant_id: Some(excursion.host_participant_id),
+        join_code,
+        participants: Some(participants),
+        positions: Some(positions),
     }
 }
 

@@ -35,3 +35,7 @@ skills-lock.json
 local.properties
 *.iml
 
+# Python
+**/__pycache__/
+*.pyc
+

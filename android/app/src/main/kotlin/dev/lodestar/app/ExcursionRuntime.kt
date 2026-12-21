@@ -7,7 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 
 /**
  * Process-scoped Excursion coordinator shared by [MainActivity] and [ExcursionService]
- * so locking the screen or backgrounding the UI keeps GPS and the WebSocket alive.
+ * so locking the screen or backgrounding the UI keeps GPS and the HTTPS sync loop alive.
  */
 object ExcursionRuntime {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -18,7 +18,6 @@ object ExcursionRuntime {
     val stateHolder: StartExcursionStateHolder by lazy {
         StartExcursionStateHolder(
             client = network.client,
-            socketFactory = network.socketFactory,
             scope = appScope,
         )
     }

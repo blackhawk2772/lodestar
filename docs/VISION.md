@@ -24,8 +24,8 @@ During group outdoor activities — bike rides, hikes, trail runs, and excursion
 - **Map view / turn-by-turn navigation**: v1 is strictly compass-only.
 - **User accounts, friend lists, and PostgreSQL**: Deferred to v2 to keep v1 frictionless and zero-PII.
 - **Wear OS standalone app**: Sequenced for v1.1 right after Android phone validates the compass/sensor loop (reusing `:shared`).
-- **iOS, watchOS, and Garmin Connect IQ**: Deferred until Android + Wear OS are validated.
-- **Valkey / multi-node clustering**: Deferred until concurrency approaches single-node Rust limits (>10k–50k concurrent WebSockets).
+- **iOS, watchOS, Garmin Connect IQ, and Zepp OS**: Deferred until Android phone (v1.0) and standalone Wear OS (v1.1) are validated.
+- **Valkey / multi-node clustering**: Deferred until concurrency approaches single-node Rust limits (>10k–50k concurrent active **Participants**).
 - **Historical GPS tracks / route replay**: **Positions** are strictly ephemeral in RAM.
 - **Hardware tracker integrations**: The `Target` abstraction is built into v1, while concrete tracker integrations are deferred to v2.
 - **Peer-to-peer / offline mesh networking**: Deferred beyond v1; v1 uses graceful staleness when offline.
@@ -50,13 +50,14 @@ During group outdoor activities — bike rides, hikes, trail runs, and excursion
 
 ## Roadmap (Post-v1)
 
-- **v1.1**: **Standalone Wear OS app** (reusing `:shared`, no companion phone app required) + optional BLE handoff when both phone and watch are installed.
-- **v1.2**: Lightweight web fallback or native **iOS + watchOS** (Swift/SwiftUI) to support mixed-OS friend groups.
+- **v1.1**: **Standalone Wear OS app** (reusing `:shared`, no companion phone app required) with minimal 2-screen watch UX (compass locked to max 1 **Target** at a time + scrollable **Participant** list with Pause Sharing / Leave; no Host moderation and no built-in Activity Recording since Wear OS multitasks with native fitness apps) + optional BLE handoff when both phone and watch are installed.
+- **v1.2**: **Garmin Connect IQ** (CIQ 4.0+/System 5+) and **Zepp OS** (3.0+) standalone watch apps sharing the same `POST /v1/excursions/{id}/sync` protocol and minimal 2-screen watch UX, plus opt-in strictly-local `ActivityRecording` (single pause model; auto-save on Leave / **Excursion** end, confirm on manual exit; see [ADR 0004](adr/0004-cross-platform-watch-sync-and-scope.md)). Linked secondary read-only watch sessions deferred as a future follow-up.
+- **v1.3**: Lightweight web fallback or native **iOS + watchOS** (Swift/SwiftUI) to support mixed-OS friend groups.
 - **v2**: Optional zero-PII accounts & persistent friend lists (PostgreSQL + Google OIDC / Passkeys), user blocking, hardware **Target** integrations (pet/gear trackers), optional per-**Excursion** E2EE, Valkey horizontal scaling (if needed), and paid Pro tiers (Google Play Billing / Stripe).
 
 ## Constraints & Assumptions
 
-- **Platform order**: Android phone first (`:shared` + `:app`), then standalone Wear OS (`:wear`), then iOS/watchOS.
+- **Platform order**: Android phone first (`:shared` + `:app`), then standalone Wear OS (`:wear`), then Garmin Connect IQ & Zepp OS, then iOS/watchOS.
 - **Hosting**: Single rootless Podman OCI container on Fly.io initially, portable to a Linux VPS (Podman + Quadlets + Caddy).
 - **Supply chain**: Only mainstream, well-maintained technologies and dependencies; zero obscure crates/libraries.
 

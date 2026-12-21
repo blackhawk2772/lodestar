@@ -4,7 +4,7 @@ Instructions and context for AI agents working in this repository.
 
 ## Project Summary
 
-**Lodestar** is a public SaaS compass app (Android phone first in v1, standalone Wear OS in v1.1) that points people toward friends during outdoor activities (**Excursions**). v1 uses a single-binary **Rust** (`axum` + `tokio`) backend with **in-memory-only** ephemeral state (no PostgreSQL or Valkey in v1), **typed JSON** (`serde` / `kotlinx.serialization`) over WebSockets, accountless opaque **256-bit session tokens** with 6-character Crockford Base32 invite codes, **pure native Kotlin + Jetpack Compose** Android clients (`:shared` + `:app`), and rootless **Podman** OCI containers.
+**Lodestar** is a public SaaS compass app (Android phone first in v1, standalone Wear OS in v1.1, Garmin Connect IQ & Zepp OS in v1.2, iOS/watchOS in v1.3) that points people toward friends during outdoor activities (**Excursions**). v1 uses a single-binary **Rust** (`axum` + `tokio`) backend with **in-memory-only** ephemeral state (no PostgreSQL or Valkey in v1), compact **typed JSON** (`serde` / `kotlinx.serialization`) over **HTTPS Sync (`POST /v1/excursions/{id}/sync`)**, accountless opaque **256-bit session tokens** with 6-character Crockford Base32 invite codes, **pure native Kotlin + Jetpack Compose** Android clients (`:shared` + `:app`), and rootless **Podman** OCI containers.
 
 ## Key Documentation
 
@@ -15,6 +15,7 @@ Instructions and context for AI agents working in this repository.
   - [0001: In-memory ephemeral backend (no database or Valkey in v1)](docs/adr/0001-ephemeral-location-storage.md)
   - [0002: Native Kotlin clients (Android phone first, Wear OS standalone in v1.1)](docs/adr/0002-standalone-native-kotlin-clients.md)
   - [0003: Accountless v1 with opaque session tokens and zero-PII posture](docs/adr/0003-zero-pii-data-minimization.md)
+  - [0004: Pure HTTP sync transport and cross-platform watch scope](docs/adr/0004-cross-platform-watch-sync-and-scope.md)
 
 ## Security, Privacy & Supply-Chain Rules (Non-Negotiable)
 

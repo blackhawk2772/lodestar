@@ -3,11 +3,10 @@ package dev.lodestar.app
 import dev.lodestar.shared.ActiveExcursion
 import dev.lodestar.shared.AdaptiveGpsCadence
 import dev.lodestar.shared.CadenceDeviceState
-import dev.lodestar.shared.ClientEvent
 import dev.lodestar.shared.ConnectionPhase
 import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.DisplayNameValidator
-import dev.lodestar.shared.ExcursionSocketFactory
+import dev.lodestar.shared.ExcursionSyncLoop
 import dev.lodestar.shared.GeoPoint
 import dev.lodestar.shared.Geospatial
 import dev.lodestar.shared.GpsRequestProfile
@@ -15,14 +14,12 @@ import dev.lodestar.shared.HeadingSource
 import dev.lodestar.shared.HybridHeadingController
 import dev.lodestar.shared.JoinCodeFormatter
 import dev.lodestar.shared.LodestarClient
-import dev.lodestar.shared.LodestarError
 import dev.lodestar.shared.LodestarOutcome
 import dev.lodestar.shared.ParticipantView
 import dev.lodestar.shared.PositionStaleness
 import dev.lodestar.shared.PositionView
-import dev.lodestar.shared.ReconnectingExcursionSocket
-import dev.lodestar.shared.ReconnectingSocketListener
-import dev.lodestar.shared.ServerEvent
+import dev.lodestar.shared.SyncPositionInput
+import dev.lodestar.shared.LodestarError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 
 enum class EntryMode {
     START,
@@ -132,7 +128,6 @@ data class StartExcursionUiState(
 
 class StartExcursionStateHolder(
     private val client: LodestarClient,
-    private val socketFactory: ExcursionSocketFactory,
     private val scope: CoroutineScope,
     private val headingController: HybridHeadingController = HybridHeadingController(),
     private val cadence: AdaptiveGpsCadence = AdaptiveGpsCadence(),
@@ -153,9 +148,8 @@ class StartExcursionStateHolder(
     val uiState: StateFlow<StartExcursionUiState> = _uiState.asStateFlow()
 
     @Volatile
-    private var activeConnection: ReconnectingExcursionSocket? = null
-    private var activeConnectionCancelled: AtomicBoolean? = null
-    private val pauseSyncPending = AtomicBoolean(false)
+    private var activeSyncLoop: ExcursionSyncLoop? = null
+    private var syncCollectorJob: Job? = null
     private var hostActionJob: Job? = null
 
     fun onSelectMode(mode: EntryMode) {
@@ -290,12 +284,11 @@ class StartExcursionStateHolder(
                 state.copy(isPaused = false)
             }
         }
-        val sent = activeConnection?.send(ClientEvent.SetPaused(paused = nextPaused)) == true
-        pauseSyncPending.set(!sent)
+        activeSyncLoop?.setPaused(nextPaused)
     }
 
     fun onNetworkAvailable() {
-        activeConnection?.onNetworkAvailable()
+        activeSyncLoop?.triggerImmediateSync()
     }
 
     fun onClockTick() {
@@ -310,9 +303,11 @@ class StartExcursionStateHolder(
             isBackgrounded = isBackgrounded ?: cadenceState.isBackgrounded,
             isLowBattery = isLowBattery ?: cadenceState.isLowBattery,
         )
+        val profile = cadence.currentProfile(cadenceState)
         _uiState.update {
-            it.copy(gpsRequestProfile = cadence.currentProfile(cadenceState))
+            it.copy(gpsRequestProfile = profile)
         }
+        activeSyncLoop?.onCadenceChanged(profile.minIntervalMs)
     }
 
     fun onSensorEvent(event: DeviceSensorEvent) {
@@ -346,11 +341,12 @@ class StartExcursionStateHolder(
                         errorMessage = null,
                     )
                 }
+                activeSyncLoop?.onCadenceChanged(profile.minIntervalMs)
                 if (!_uiState.value.isPaused &&
                     cadence.shouldPublish(event.position, event.elapsedRealtimeMs, cadenceState)
                 ) {
-                    activeConnection?.send(
-                        ClientEvent.PositionUpdate(
+                    activeSyncLoop?.updatePosition(
+                        SyncPositionInput(
                             lat = event.position.latDeg,
                             lng = event.position.lngDeg,
                             altMeters = event.position.altMeters,
@@ -372,15 +368,14 @@ class StartExcursionStateHolder(
     }
 
     fun dispose() {
-        closeActiveConnection()
+        closeActiveSync()
     }
 
     private fun resetActiveExcursion(
         nextExcursion: ActiveExcursion?,
         errorMessage: String?,
     ) {
-        closeActiveConnection()
-        pauseSyncPending.set(false)
+        closeActiveSync()
         hostActionJob?.cancel()
         hostActionJob = null
         headingController.reset()
@@ -409,7 +404,7 @@ class StartExcursionStateHolder(
             is LodestarOutcome.Success -> {
                 val excursion = outcome.value
                 resetActiveExcursion(nextExcursion = excursion, errorMessage = null)
-                connectWebSocket(excursion)
+                startSyncLoop(excursion)
             }
             is LodestarOutcome.Failure -> _uiState.update {
                 it.copy(
@@ -420,146 +415,64 @@ class StartExcursionStateHolder(
         }
     }
 
-    private fun connectWebSocket(excursion: ActiveExcursion) {
-        val cancelled = AtomicBoolean(false)
-        activeConnectionCancelled = cancelled
-        val reconnecting = ReconnectingExcursionSocket(
+    private fun startSyncLoop(excursion: ActiveExcursion) {
+        val loop = ExcursionSyncLoop(
             excursionId = excursion.excursionId,
             sessionToken = excursion.sessionToken,
-            socketFactory = socketFactory,
+            client = client,
             scope = scope,
-            listener = object : ReconnectingSocketListener {
-                private fun isCurrent(state: StartExcursionUiState): Boolean =
-                    !cancelled.get() &&
-                        state.activeExcursion?.excursionId == excursion.excursionId &&
-                        state.activeExcursion.participantId == excursion.participantId
-
-                override fun onEvent(event: ServerEvent) {
-                    if (cancelled.get()) return
-                    val nowMs = nowEpochMsProvider()
-                    when (event) {
-                        is ServerEvent.Snapshot -> {
-                            var needsResync = false
-                            _uiState.update { state ->
-                                if (!isCurrent(state)) {
-                                    needsResync = false
-                                    return@update state
-                                }
-                                needsResync = pauseSyncPending.get() || state.isPaused
-                                state.copy(
-                                    participants = event.participants,
-                                    positions = if (state.isPaused) {
-                                        emptyMap()
-                                    } else {
-                                        event.positions.associateBy { it.targetId }
-                                    },
-                                    nowEpochMs = nowMs,
-                                    errorMessage = null,
-                                )
-                            }
-                            if (needsResync) {
-                                scope.launch {
-                                    if (cancelled.get()) return@launch
-                                    val latestState = _uiState.value
-                                    if (!isCurrent(latestState)) return@launch
-                                    val sent = activeConnection?.send(
-                                        ClientEvent.SetPaused(paused = latestState.isPaused),
-                                    ) == true
-                                    if (sent) {
-                                        pauseSyncPending.set(false)
-                                    }
-                                }
-                            }
-                        }
-                        is ServerEvent.ParticipantJoined -> _uiState.update { state ->
-                            if (!isCurrent(state)) return@update state
-                            if (state.participants.any { it.participantId == event.participant.participantId }) {
-                                state
-                            } else {
-                                state.copy(participants = state.participants + event.participant)
-                            }
-                        }
-                        is ServerEvent.ParticipantLeft -> _uiState.update { state ->
-                            if (!isCurrent(state)) return@update state
-                            state.copy(
-                                participants = state.participants.filterNot {
-                                    it.participantId == event.participantId
-                                },
-                                positions = state.positions - event.participantId,
-                                focusedTargetId = if (state.focusedTargetId == event.participantId) {
-                                    null
-                                } else {
-                                    state.focusedTargetId
-                                },
-                            )
-                        }
-                        is ServerEvent.HostChanged -> _uiState.update { state ->
-                            if (!isCurrent(state)) return@update state
-                            state.copy(
-                                participants = state.participants.map { p ->
-                                    p.copy(isHost = p.participantId == event.hostParticipantId)
-                                },
-                            )
-                        }
-                        is ServerEvent.ExcursionEnded -> {
-                            scope.launch {
-                                if (!cancelled.get()) {
-                                    resetActiveExcursion(
-                                        nextExcursion = null,
-                                        errorMessage = EXCURSION_ENDED_MESSAGE,
-                                    )
-                                }
-                            }
-                        }
-                        is ServerEvent.PositionBroadcast -> _uiState.update { state ->
-                            if (!isCurrent(state) || state.isPaused) return@update state
-                            state.copy(
-                                positions = state.positions + (event.position.targetId to event.position),
-                                nowEpochMs = nowMs,
-                                errorMessage = null,
-                            )
-                        }
-                        is ServerEvent.Error -> _uiState.update { state ->
-                            if (!isCurrent(state)) return@update state
-                            state.copy(errorMessage = event.message)
-                        }
-                    }
-                }
-
-                override fun onPhaseChanged(phase: ConnectionPhase) {
-                    if (cancelled.get()) return
-                    if (phase == ConnectionPhase.RECONNECTING) {
-                        pauseSyncPending.set(true)
-                    }
-                    _uiState.update { state ->
-                        if (!isCurrent(state)) return@update state
-                        state.copy(connectionPhase = phase)
-                    }
-                }
-
-                override fun onTerminalError(error: LodestarError) {
-                    if (cancelled.get()) return
-                    val message = when (error) {
-                        is LodestarError.NotFound -> EXCURSION_ENDED_MESSAGE
-                        else -> error.message
-                    }
-                    scope.launch {
-                        if (!cancelled.get()) {
-                            resetActiveExcursion(nextExcursion = null, errorMessage = message)
-                        }
-                    }
-                }
-            },
+            initialIntervalMs = _uiState.value.gpsRequestProfile.minIntervalMs,
         )
-        activeConnection = reconnecting
-        reconnecting.start()
+        activeSyncLoop = loop
+        syncCollectorJob = scope.launch {
+            loop.state.collect { sync ->
+                if (sync.terminalError != null) {
+                    val message = when (sync.terminalError) {
+                        is LodestarError.NotFound -> EXCURSION_ENDED_MESSAGE
+                        else -> sync.terminalError!!.message
+                    }
+                    resetActiveExcursion(nextExcursion = null, errorMessage = message)
+                    return@collect
+                }
+                val nowMs = nowEpochMsProvider()
+                _uiState.update { state ->
+                    val active = state.activeExcursion ?: return@update state
+                    if (active.excursionId != excursion.excursionId ||
+                        active.participantId != excursion.participantId
+                    ) {
+                        return@update state
+                    }
+                    val updatedCode = sync.joinCode ?: active.joinCode
+                    val updatedActive = active.copy(
+                        joinCode = updatedCode,
+                        formattedJoinCode = JoinCodeFormatter.formatForDisplay(updatedCode),
+                        expiresAt = sync.expiresAt ?: active.expiresAt,
+                    )
+                    val nextPositions = if (sync.isPaused) emptyMap() else sync.positions
+                    val nextFocused = state.focusedTargetId?.takeIf { id ->
+                        !sync.isPaused && sync.participants.any { it.participantId == id }
+                    }
+                    state.copy(
+                        activeExcursion = updatedActive,
+                        connectionPhase = sync.phase,
+                        isPaused = sync.isPaused,
+                        participants = sync.participants,
+                        positions = nextPositions,
+                        focusedTargetId = nextFocused,
+                        nowEpochMs = nowMs,
+                        errorMessage = if (sync.phase == ConnectionPhase.CONNECTED) null else state.errorMessage,
+                    )
+                }
+            }
+        }
+        loop.start()
     }
 
-    private fun closeActiveConnection() {
-        activeConnectionCancelled?.set(true)
-        activeConnectionCancelled = null
-        activeConnection?.close()
-        activeConnection = null
+    private fun closeActiveSync() {
+        syncCollectorJob?.cancel()
+        syncCollectorJob = null
+        activeSyncLoop?.close()
+        activeSyncLoop = null
     }
 
     companion object {

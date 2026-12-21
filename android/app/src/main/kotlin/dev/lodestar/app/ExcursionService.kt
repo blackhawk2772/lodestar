@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Android Location Foreground Service (`foregroundServiceType="location"`) that keeps GPS
- * updates, adaptive cadence, WebSocket reconnects, and staleness ticking alive while the
+ * updates, adaptive cadence, HTTPS sync, and staleness ticking alive while the
  * phone is locked or in a jersey pocket.
  */
 class ExcursionService : Service() {

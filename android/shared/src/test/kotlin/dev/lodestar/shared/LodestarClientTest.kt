@@ -84,37 +84,79 @@ class LodestarClientTest {
     }
 
     @Test
-    fun serverEventDecodesSnapshotAndParticipantJoinedGoldenFrames() {
-        val snapshotJson = """
-            {
-              "v": 1,
-              "type": "snapshot",
-              "excursion_id": "11111111-2222-4333-8444-555555555555",
-              "self_participant_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-              "participants": [
-                {"participant_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "display_name": "Alex", "is_host": true}
-              ]
+    fun syncExcursionEncodesCompactRequestAndDecodesFullAndUnchangedResponses() = runTest {
+        val requests = mutableListOf<HttpRequest>()
+        var call = 0
+        val client = LodestarClient { req ->
+            requests += req
+            call += 1
+            if (call == 1) {
+                HttpResult(
+                    statusCode = 200,
+                    body = """
+                        {
+                          "v": 1,
+                          "revision": 4,
+                          "unchanged": false,
+                          "expires_at": "2026-12-22T20:00:00Z",
+                          "excursion_id": "11111111-2222-4333-8444-555555555555",
+                          "self_participant_id": "p-1",
+                          "host_participant_id": "p-1",
+                          "join_code": "K7M9PX",
+                          "participants": [
+                            {"participant_id": "p-1", "display_name": "Alex", "is_host": true, "is_paused": false, "connected": true}
+                          ],
+                          "positions": [
+                            {
+                              "target_id": "p-2",
+                              "target_kind": "participant",
+                              "lat": 37.7749,
+                              "lng": -122.4194,
+                              "alt_m": 42.5,
+                              "recorded_at": "2026-12-21T20:00:00Z",
+                              "server_received_at": "2026-12-21T20:00:01Z"
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                )
+            } else {
+                HttpResult(
+                    statusCode = 200,
+                    body = """{"v":1,"revision":4,"unchanged":true,"expires_at":"2026-12-22T20:00:00Z"}""",
+                )
             }
-        """.trimIndent()
-        val snapshot = assertIs<ServerEvent.Snapshot>(
-            LodestarJson.decodeFromString(ServerEvent.serializer(), snapshotJson),
-        )
-        assertEquals(1, snapshot.v)
-        assertEquals(1, snapshot.participants.size)
-        assertTrue(snapshot.participants[0].isHost)
+        }
 
-        val joinedJson = """
-            {
-              "v": 1,
-              "type": "participant_joined",
-              "participant": {"participant_id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", "display_name": "Sam", "is_host": false}
-            }
-        """.trimIndent()
-        val joined = assertIs<ServerEvent.ParticipantJoined>(
-            LodestarJson.decodeFromString(ServerEvent.serializer(), joinedJson),
+        val pos = SyncPositionInput(
+            lat = 37.7749,
+            lng = -122.4194,
+            altMeters = 42.5,
+            headingDeg = 90.0,
+            accuracyMeters = 4.0,
+            recordedAt = "2026-12-21T20:00:00Z",
         )
-        assertEquals("Sam", joined.participant.displayName)
-        assertFalse(joined.participant.isHost)
+        assertFalse(pos.toString().contains("37.7749"))
+        assertTrue(pos.toString().contains("[REDACTED]"))
+
+        val full = assertIs<LodestarOutcome.Success<SyncResponse>>(
+            client.syncExcursion("exc-1", "tok-1", SyncRequest(position = pos, isPaused = false)),
+        ).value
+        assertEquals("/v1/excursions/exc-1/sync", requests[0].path)
+        assertEquals("Bearer tok-1", requests[0].headers["Authorization"])
+        assertEquals(false, full.unchanged)
+        assertEquals(4L, full.revision)
+        assertEquals("K7M9PX", full.joinCode)
+        assertEquals(1, full.participants?.size)
+        assertEquals(TargetKind.PARTICIPANT, full.positions?.single()?.targetKind)
+        assertFalse(full.positions!!.single().toString().contains("37.7749"))
+
+        val unchanged = assertIs<LodestarOutcome.Success<SyncResponse>>(
+            client.syncExcursion("exc-1", "tok-1", SyncRequest(isPaused = false, sinceRevision = 4L)),
+        ).value
+        assertTrue(unchanged.unchanged)
+        assertNull(unchanged.participants)
+        assertNull(unchanged.positions)
     }
 
     @Test
@@ -239,68 +281,7 @@ class LodestarClientTest {
     }
 
     @Test
-    fun positionEventsEncodeVersionAndDecodeGoldenFramesWithRedactedToString() {
-        val update = ClientEvent.PositionUpdate(
-            lat = 37.7749,
-            lng = -122.4194,
-            altMeters = 42.5,
-            headingDeg = 90.0,
-            accuracyMeters = 4.0,
-            recordedAt = "2026-12-19T20:00:00Z",
-        )
-        val encoded = LodestarJson.encodeToString(ClientEvent.serializer(), update)
-        assertTrue(encoded.contains(""""type":"position_update""""))
-        assertTrue(encoded.contains(""""v":1"""))
-        assertTrue(encoded.contains(""""lat":37.7749"""))
-        assertFalse(update.toString().contains("37.7749"))
-        assertFalse(update.toString().contains("-122.4194"))
-
-        val broadcastJson = """
-            {
-              "v": 1,
-              "type": "position_broadcast",
-              "position": {
-                "target_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-                "target_kind": "participant",
-                "lat": 37.7749,
-                "lng": -122.4194,
-                "alt_m": 42.5,
-                "heading_deg": 90.0,
-                "accuracy_m": 4.0,
-                "recorded_at": "2026-12-19T20:00:00Z",
-                "server_received_at": "2026-12-19T20:00:01Z"
-              }
-            }
-        """.trimIndent()
-        val broadcast = assertIs<ServerEvent.PositionBroadcast>(
-            LodestarJson.decodeFromString(ServerEvent.serializer(), broadcastJson),
-        )
-        assertEquals(TargetKind.PARTICIPANT, broadcast.position.targetKind)
-        assertEquals(37.7749, broadcast.position.lat)
-        assertEquals(42.5, broadcast.position.altMeters)
-        assertFalse(broadcast.position.toString().contains("37.7749"))
-        assertTrue(broadcast.position.toString().contains("[REDACTED]"))
-    }
-
-    @Test
-    fun setPausedEventEncodesVersionAndPausedFlag() {
-        val pausedJson = LodestarJson.encodeToString(
-            ClientEvent.serializer(),
-            ClientEvent.SetPaused(paused = true),
-        )
-        assertTrue(pausedJson.contains(""""type":"set_paused""""))
-        assertTrue(pausedJson.contains(""""v":1"""))
-        assertTrue(pausedJson.contains(""""paused":true"""))
-
-        val resumedJson = LodestarJson.encodeToString(
-            ClientEvent.serializer(),
-            ClientEvent.SetPaused(paused = false),
-        )
-        assertTrue(resumedJson.contains(""""paused":false"""))
-    }
-
-    @Test
-    fun hostControlAndLeaveEndpointsSendBearerAuthAndDecodeLifecycleEvents() = runTest {
+    fun hostControlAndLeaveEndpointsSendBearerAuth() = runTest {
         val requests = mutableListOf<HttpRequest>()
         val client = LodestarClient { req ->
             requests += req
@@ -335,29 +316,5 @@ class LodestarClientTest {
             client.rotateJoinCode("exc-other", "tok-peer"),
         )
         assertIs<LodestarError.Forbidden>(forbidden.error)
-
-        val left = assertIs<ServerEvent.ParticipantLeft>(
-            LodestarJson.decodeFromString(
-                ServerEvent.serializer(),
-                """{"v":1,"type":"participant_left","participant_id":"p-2"}""",
-            ),
-        )
-        assertEquals("p-2", left.participantId)
-
-        val hostChanged = assertIs<ServerEvent.HostChanged>(
-            LodestarJson.decodeFromString(
-                ServerEvent.serializer(),
-                """{"v":1,"type":"host_changed","host_participant_id":"p-3"}""",
-            ),
-        )
-        assertEquals("p-3", hostChanged.hostParticipantId)
-
-        val ended = assertIs<ServerEvent.ExcursionEnded>(
-            LodestarJson.decodeFromString(
-                ServerEvent.serializer(),
-                """{"v":1,"type":"excursion_ended","excursion_id":"exc-1"}""",
-            ),
-        )
-        assertEquals("exc-1", ended.excursionId)
     }
 }

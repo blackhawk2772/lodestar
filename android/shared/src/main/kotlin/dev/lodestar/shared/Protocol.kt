@@ -5,7 +5,6 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonClassDiscriminator
 
 val LodestarJson: Json = Json {
     ignoreUnknownKeys = true
@@ -73,100 +72,52 @@ data class PositionView(
         "PositionView(targetId=$targetId, targetKind=$targetKind, lat=[REDACTED], lng=[REDACTED], serverReceivedAt=$serverReceivedAt)"
 }
 
-@OptIn(ExperimentalSerializationApi::class)
-@Serializable
-@JsonClassDiscriminator("type")
-sealed interface ClientEvent {
-    val v: Int
-
-    @Serializable
-    @SerialName("position_update")
-    data class PositionUpdate(
-        @EncodeDefault override val v: Int = 1,
-        val lat: Double,
-        val lng: Double,
-        @SerialName("alt_m") val altMeters: Double? = null,
-        @SerialName("heading_deg") val headingDeg: Double? = null,
-        @SerialName("accuracy_m") val accuracyMeters: Double? = null,
-        @SerialName("recorded_at") val recordedAt: String,
-    ) : ClientEvent {
-        override fun toString(): String =
-            "PositionUpdate(v=$v, lat=[REDACTED], lng=[REDACTED], recordedAt=$recordedAt)"
-    }
-
-    @Serializable
-    @SerialName("set_paused")
-    data class SetPaused(
-        @EncodeDefault override val v: Int = 1,
-        val paused: Boolean,
-    ) : ClientEvent
-}
-
 @Serializable
 data class ParticipantView(
     @SerialName("participant_id") val participantId: String,
     @SerialName("display_name") val displayName: String,
     @SerialName("is_host") val isHost: Boolean,
+    @SerialName("is_paused") val isPaused: Boolean = false,
+    val connected: Boolean = true,
 )
+
+@Serializable
+data class SyncPositionInput(
+    val lat: Double,
+    val lng: Double,
+    @SerialName("alt_m") val altMeters: Double? = null,
+    @SerialName("heading_deg") val headingDeg: Double? = null,
+    @SerialName("accuracy_m") val accuracyMeters: Double? = null,
+    @SerialName("recorded_at") val recordedAt: String,
+) {
+    override fun toString(): String =
+        "SyncPositionInput(lat=[REDACTED], lng=[REDACTED], recordedAt=$recordedAt)"
+}
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
-@JsonClassDiscriminator("type")
-sealed interface ServerEvent {
-    val v: Int
+data class SyncRequest(
+    @EncodeDefault val v: Int = 1,
+    val position: SyncPositionInput? = null,
+    @SerialName("is_paused") val isPaused: Boolean? = null,
+    @SerialName("since_revision") val sinceRevision: Long? = null,
+)
 
-    @Serializable
-    @SerialName("snapshot")
-    data class Snapshot(
-        override val v: Int = 1,
-        @SerialName("excursion_id") val excursionId: String,
-        @SerialName("self_participant_id") val selfParticipantId: String,
-        val participants: List<ParticipantView>,
-        val positions: List<PositionView> = emptyList(),
-    ) : ServerEvent
-
-    @Serializable
-    @SerialName("participant_joined")
-    data class ParticipantJoined(
-        override val v: Int = 1,
-        val participant: ParticipantView,
-    ) : ServerEvent
-
-    @Serializable
-    @SerialName("participant_left")
-    data class ParticipantLeft(
-        override val v: Int = 1,
-        @SerialName("participant_id") val participantId: String,
-    ) : ServerEvent
-
-    @Serializable
-    @SerialName("host_changed")
-    data class HostChanged(
-        override val v: Int = 1,
-        @SerialName("host_participant_id") val hostParticipantId: String,
-    ) : ServerEvent
-
-    @Serializable
-    @SerialName("excursion_ended")
-    data class ExcursionEnded(
-        override val v: Int = 1,
-        @SerialName("excursion_id") val excursionId: String,
-    ) : ServerEvent
-
-    @Serializable
-    @SerialName("position_broadcast")
-    data class PositionBroadcast(
-        override val v: Int = 1,
-        val position: PositionView,
-    ) : ServerEvent
-
-    @Serializable
-    @SerialName("error")
-    data class Error(
-        override val v: Int = 1,
-        val code: String,
-        val message: String,
-    ) : ServerEvent
+@Serializable
+data class SyncResponse(
+    val v: Int = 1,
+    val revision: Long,
+    val unchanged: Boolean,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("excursion_id") val excursionId: String? = null,
+    @SerialName("self_participant_id") val selfParticipantId: String? = null,
+    @SerialName("host_participant_id") val hostParticipantId: String? = null,
+    @SerialName("join_code") val joinCode: String? = null,
+    val participants: List<ParticipantView>? = null,
+    val positions: List<PositionView>? = null,
+) {
+    override fun toString(): String =
+        "SyncResponse(v=$v, revision=$revision, unchanged=$unchanged, expiresAt=$expiresAt, participantCount=${participants?.size}, positionCount=${positions?.size})"
 }
 
 @Serializable

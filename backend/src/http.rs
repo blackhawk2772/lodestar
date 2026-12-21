@@ -2,8 +2,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Request, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Extension, MatchedPath, Path, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -14,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 use uuid::Uuid;
 
-use crate::domain::{DomainError, ExcursionStore, RateLimitKey, ServerEvent, WsConnectionHandle};
-use crate::metrics::{Metrics, WsConnectionGuard, PROMETHEUS_CONTENT_TYPE};
+use crate::domain::{DomainError, ExcursionStore, RateLimitKey, SyncInput};
+use crate::metrics::{Metrics, PROMETHEUS_CONTENT_TYPE};
 
 #[derive(Debug, Clone, Default)]
 pub struct HttpConfig {
@@ -119,7 +118,7 @@ pub fn build_router_with_config(store: ExcursionStore, config: HttpConfig) -> Ro
         .route("/v1/excursions/{id}/extend", post(extend_excursion))
         .route("/v1/excursions/{id}/end", post(end_excursion))
         .route("/v1/excursions/{id}/leave", post(leave_excursion))
-        .route("/v1/excursions/{id}/ws", get(excursion_ws))
+        .route("/v1/excursions/{id}/sync", post(sync_excursion))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             observe_http_request,
@@ -296,82 +295,18 @@ async fn leave_excursion(
     }
 }
 
-async fn excursion_ws(
+async fn sync_excursion(
     State(state): State<AppState>,
     Path(excursion_id): Path<Uuid>,
     headers: HeaderMap,
-    ws: WebSocketUpgrade,
+    Json(payload): Json<SyncInput>,
 ) -> Response {
     let Some(token) = extract_bearer_token(&headers) else {
         return domain_error_response(&state.metrics, DomainError::Unauthorized);
     };
-
-    match state.store.connect_ws(excursion_id, token) {
-        Ok(handle) => {
-            info!(
-                excursion_id = %excursion_id,
-                participant_id = %handle.participant_id(),
-                "websocket connected"
-            );
-            let metrics = state.metrics.clone();
-            let guard = metrics.ws_connected();
-            ws.on_upgrade(move |socket| serve_ws(socket, handle, metrics, guard))
-        }
+    match state.store.sync_excursion(excursion_id, token, payload) {
+        Ok(output) => (StatusCode::OK, Json(output)).into_response(),
         Err(err) => domain_error_response(&state.metrics, err),
-    }
-}
-
-async fn serve_ws(
-    mut socket: WebSocket,
-    mut handle: WsConnectionHandle,
-    metrics: Metrics,
-    _guard: WsConnectionGuard,
-) {
-    loop {
-        tokio::select! {
-            incoming = socket.recv() => {
-                match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        let started = Instant::now();
-                        let result = handle.handle_client_text(&text);
-                        let err_code = match &result {
-                            Some(ServerEvent::Error { code, .. }) => Some(*code),
-                            _ => None,
-                        };
-                        metrics.record_ws_frame(started.elapsed(), err_code);
-                        if let Some(reply_ev) = result {
-                            if let Ok(payload) = serde_json::to_string(&reply_ev) {
-                                if socket.send(Message::Text(payload.into())).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Ping(payload))) => {
-                        if socket.send(Message::Pong(payload)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => {}
-                }
-            }
-            event = handle.next_event() => {
-                match event {
-                    Some(ev) => {
-                        if let Ok(text) = serde_json::to_string(&ev) {
-                            if socket.send(Message::Text(text.into())).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    None => {
-                        let _ = socket.send(Message::Close(None)).await;
-                        break;
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -422,6 +357,9 @@ fn domain_error_response(metrics: &Metrics, err: DomainError) -> Response {
             StatusCode::BAD_REQUEST,
             "position coordinates or metadata are out of bounds",
         ),
+        DomainError::UnsupportedVersion => {
+            (StatusCode::BAD_REQUEST, "unsupported protocol version")
+        }
         DomainError::ExcursionNotFound => (StatusCode::NOT_FOUND, "excursion not found"),
         DomainError::ExcursionFull => (
             StatusCode::CONFLICT,
@@ -429,7 +367,7 @@ fn domain_error_response(metrics: &Metrics, err: DomainError) -> Response {
         ),
         DomainError::RateLimited => (
             StatusCode::TOO_MANY_REQUESTS,
-            "too many failed join attempts; please try again shortly",
+            "too many requests; please try again shortly",
         ),
         DomainError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
         DomainError::Forbidden => (

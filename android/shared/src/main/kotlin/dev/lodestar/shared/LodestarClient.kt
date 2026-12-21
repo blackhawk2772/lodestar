@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 enum class HttpMethod {
     GET,
@@ -223,6 +224,21 @@ class LodestarClient(
         sessionToken: String,
     ): LodestarOutcome<Unit> = postNoContent("/v1/excursions/$excursionId/leave", sessionToken)
 
+    suspend fun syncExcursion(
+        excursionId: String,
+        sessionToken: String,
+        request: SyncRequest,
+    ): LodestarOutcome<SyncResponse> {
+        val requestBody = LodestarJson.encodeToString(SyncRequest.serializer(), request)
+        return postJson(
+            path = "/v1/excursions/$excursionId/sync",
+            expectedStatus = 200,
+            deserializer = SyncResponse.serializer(),
+            jsonBody = requestBody,
+            bearerToken = sessionToken,
+        )
+    }
+
     private suspend fun <T> postJson(
         path: String,
         expectedStatus: Int,
@@ -306,5 +322,31 @@ class LodestarClient(
             429 -> LodestarError.RateLimited(message)
             else -> LodestarError.ServerError(response.statusCode, message)
         }
+    }
+}
+
+/**
+ * Owns a single lifecycle-managed [OkHttpClient] for all HTTPS requests and sync polls.
+ * Uses warm HTTP/2 connection pooling with no 25-second WebSocket keepalive timer.
+ */
+class LodestarNetwork internal constructor(
+    baseUrl: String,
+    private val okHttpClient: OkHttpClient,
+) : AutoCloseable {
+    constructor(baseUrl: String) : this(baseUrl, defaultOkHttpClient())
+
+    val client: LodestarClient = LodestarClient(OkHttpTransport(baseUrl, okHttpClient))
+
+    override fun close() {
+        okHttpClient.dispatcher.cancelAll()
+        okHttpClient.connectionPool.evictAll()
+        okHttpClient.dispatcher.executorService.shutdown()
+    }
+
+    internal companion object {
+        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
     }
 }

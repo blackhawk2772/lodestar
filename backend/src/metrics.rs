@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -56,24 +55,10 @@ impl HistogramData {
 
 #[derive(Default)]
 struct MetricsInner {
-    active_websockets: AtomicI64,
-    ws_frames_ok_total: AtomicU64,
-    ws_frames_error_total: AtomicU64,
-    ws_frame_duration: RwLock<HistogramData>,
     http_requests: RwLock<BTreeMap<(String, u16), u64>>,
     http_durations: RwLock<BTreeMap<String, HistogramData>>,
     errors: RwLock<BTreeMap<&'static str, u64>>,
     countries: RwLock<BTreeMap<String, u64>>,
-}
-
-pub struct WsConnectionGuard {
-    inner: Arc<MetricsInner>,
-}
-
-impl Drop for WsConnectionGuard {
-    fn drop(&mut self) {
-        self.inner.active_websockets.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 #[derive(Clone, Default)]
@@ -84,31 +69,6 @@ pub struct Metrics {
 impl Metrics {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn ws_connected(&self) -> WsConnectionGuard {
-        self.inner.active_websockets.fetch_add(1, Ordering::Relaxed);
-        WsConnectionGuard {
-            inner: self.inner.clone(),
-        }
-    }
-
-    pub fn record_ws_frame(&self, duration: Duration, error_code: Option<&'static str>) {
-        if let Some(code) = error_code {
-            self.inner
-                .ws_frames_error_total
-                .fetch_add(1, Ordering::Relaxed);
-            self.record_error(code);
-        } else {
-            self.inner
-                .ws_frames_ok_total
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        self.inner
-            .ws_frame_duration
-            .write()
-            .expect("ws_frame_duration lock poisoned")
-            .observe(duration);
     }
 
     pub fn observe_http_request(
@@ -160,9 +120,7 @@ impl Metrics {
     pub fn render_prometheus(&self, store: &ExcursionStore) -> String {
         let mut out = String::with_capacity(2048);
         let (active_excursions, excursions_created) = store.excursion_counts();
-        let active_ws = self.inner.active_websockets.load(Ordering::Relaxed).max(0);
-        let ws_ok = self.inner.ws_frames_ok_total.load(Ordering::Relaxed);
-        let ws_err = self.inner.ws_frames_error_total.load(Ordering::Relaxed);
+        let active_participants = store.active_participant_count();
 
         let _ = writeln!(
             out,
@@ -183,32 +141,10 @@ impl Metrics {
 
         let _ = writeln!(
             out,
-            "# HELP lodestar_active_websockets Number of currently connected WebSocket connections."
+            "# HELP lodestar_active_participants Number of active Participants synced within the online window."
         );
-        let _ = writeln!(out, "# TYPE lodestar_active_websockets gauge");
-        let _ = writeln!(out, "lodestar_active_websockets {active_ws}");
-
-        let _ = writeln!(
-            out,
-            "# HELP lodestar_ws_frames_total Total inbound WebSocket text frames processed."
-        );
-        let _ = writeln!(out, "# TYPE lodestar_ws_frames_total counter");
-        let _ = writeln!(out, "lodestar_ws_frames_total{{outcome=\"ok\"}} {ws_ok}");
-        let _ = writeln!(
-            out,
-            "lodestar_ws_frames_total{{outcome=\"error\"}} {ws_err}"
-        );
-
-        let _ = writeln!(
-            out,
-            "# HELP lodestar_ws_frame_duration_seconds Inbound WebSocket frame processing latency in seconds."
-        );
-        let _ = writeln!(out, "# TYPE lodestar_ws_frame_duration_seconds histogram");
-        self.inner
-            .ws_frame_duration
-            .read()
-            .expect("ws_frame_duration lock poisoned")
-            .write_prometheus(&mut out, "lodestar_ws_frame_duration_seconds", None);
+        let _ = writeln!(out, "# TYPE lodestar_active_participants gauge");
+        let _ = writeln!(out, "lodestar_active_participants {active_participants}");
 
         let _ = writeln!(
             out,
