@@ -75,4 +75,24 @@ Debug APKs default to `BACKEND_BASE_URL=http://10.0.2.2:8080` (the Android emula
 ./scripts/sim-peer.sh --code K7M9PX --name "Trail Buddy" --lat 37.7749 --lng -122.4194 --radius-m 250
 ```
 
-The simulated **Participant** joins the **Excursion**, connects over WebSocket, and orbits around the given coordinates so you can watch the compass ring, bezel pips, and focus-lock arrow update live on a single device.
+The simulated **Participant** joins the **Excursion**, syncs over `POST /v1/excursions/{id}/sync`, and orbits around the given coordinates so you can watch the compass ring, bezel pips, and focus-lock arrow update live on a single device.
+
+## 6. Standalone Wear OS Watch (`:wear`, v1.1)
+
+Reuse the same rootless Podman builder and persistent `lodestar-adb-server` container to build, test, or deploy the standalone Wear OS app:
+
+```bash
+# Test, lint, and build :wear debug APK inside Podman
+podman run --rm --userns=keep-id \
+  -v "$PWD:/workspace:z" \
+  -v lodestar-gradle-cache:/home/ubuntu/.gradle \
+  localhost/lodestar-android-builder:latest \
+  gradle :wear:testDebugUnitTest :wear:lintDebug :wear:assembleDebug --no-daemon
+
+# Pair and deploy to a physical Wear OS watch over Wireless Debugging
+./scripts/wear-device.sh pair <WATCH_IP>:<PAIR_PORT> <PAIR_CODE>
+./scripts/wear-device.sh deploy <WATCH_IP>:<CONNECT_PORT>
+
+# Print containerized Wear OS emulator instructions
+./scripts/wear-device.sh simulator-help
+```

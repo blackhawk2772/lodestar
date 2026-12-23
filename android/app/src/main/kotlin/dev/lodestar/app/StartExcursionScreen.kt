@@ -82,8 +82,9 @@ import dev.lodestar.app.ui.theme.LodestarTheme
 import dev.lodestar.app.ui.theme.ThemeMode
 import dev.lodestar.shared.ActiveExcursion
 import dev.lodestar.shared.ConnectionPhase
+import dev.lodestar.shared.ExcursionState
+import dev.lodestar.shared.ExcursionTarget
 import dev.lodestar.shared.GeoPoint
-import dev.lodestar.shared.Geospatial
 import dev.lodestar.shared.ParticipantView
 import dev.lodestar.shared.PositionView
 import dev.lodestar.shared.TargetKind
@@ -801,7 +802,7 @@ private fun StatusBanner(
 
 @Composable
 private fun TargetRow(
-    target: CompassTarget,
+    target: ExcursionTarget,
     onClick: () -> Unit,
 ) {
     val containerColor = if (target.isFocused) {
@@ -865,7 +866,7 @@ private fun TargetRow(
                     }
                 }
                 val subtitle = buildString {
-                    target.elevationDeltaMeters?.let { append(Geospatial.formatElevationDelta(it)) }
+                    target.formattedElevationDelta()?.let(::append)
                     target.stalenessLabel?.let {
                         if (isNotEmpty()) append(" · ")
                         append(it)
@@ -881,7 +882,7 @@ private fun TargetRow(
                 )
             }
             Text(
-                text = target.distanceMeters?.let(Geospatial::formatDistance) ?: "—",
+                text = target.formattedDistance() ?: "—",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = if (target.isFocused) {
@@ -945,37 +946,39 @@ private fun ActiveExcursionPreview() {
         Surface(color = MaterialTheme.colorScheme.background) {
             LodestarStartFlow(
                 uiState = StartExcursionUiState(
-                    activeExcursion = excursion,
-                    connectionPhase = ConnectionPhase.CONNECTED,
-                    participants = listOf(
-                        ParticipantView(participantId = "me", displayName = "Maya", isHost = true),
-                        ParticipantView(participantId = "p2", displayName = "Alex", isHost = false),
-                        ParticipantView(participantId = "p3", displayName = "Sam", isHost = false),
-                    ),
-                    selfPosition = GeoPoint(latDeg = 47.0, lngDeg = 8.0, altMeters = 500.0),
-                    deviceHeadingDeg = 20.0,
-                    positions = mapOf(
-                        "p2" to PositionView(
-                            targetId = "p2",
-                            targetKind = TargetKind.PARTICIPANT,
-                            lat = 47.003,
-                            lng = 8.004,
-                            altMeters = 528.0,
-                            recordedAt = "2026-12-20T12:00:00Z",
-                            serverReceivedAt = "2026-12-20T12:00:00Z",
+                    excursionState = ExcursionState(
+                        activeExcursion = excursion,
+                        connectionPhase = ConnectionPhase.CONNECTED,
+                        participants = listOf(
+                            ParticipantView(participantId = "me", displayName = "Maya", isHost = true),
+                            ParticipantView(participantId = "p2", displayName = "Alex", isHost = false),
+                            ParticipantView(participantId = "p3", displayName = "Sam", isHost = false),
                         ),
-                        "p3" to PositionView(
-                            targetId = "p3",
-                            targetKind = TargetKind.PARTICIPANT,
-                            lat = 46.992,
-                            lng = 7.994,
-                            altMeters = 486.0,
-                            recordedAt = "2026-12-20T11:56:00Z",
-                            serverReceivedAt = "2026-12-20T11:56:00Z",
+                        selfPosition = GeoPoint(latDeg = 47.0, lngDeg = 8.0, altMeters = 500.0),
+                        deviceHeadingDeg = 20.0,
+                        positions = mapOf(
+                            "p2" to PositionView(
+                                targetId = "p2",
+                                targetKind = TargetKind.PARTICIPANT,
+                                lat = 47.003,
+                                lng = 8.004,
+                                altMeters = 528.0,
+                                recordedAt = "2026-12-20T12:00:00Z",
+                                serverReceivedAt = "2026-12-20T12:00:00Z",
+                            ),
+                            "p3" to PositionView(
+                                targetId = "p3",
+                                targetKind = TargetKind.PARTICIPANT,
+                                lat = 46.992,
+                                lng = 7.994,
+                                altMeters = 486.0,
+                                recordedAt = "2026-12-20T11:56:00Z",
+                                serverReceivedAt = "2026-12-20T11:56:00Z",
+                            ),
                         ),
+                        nowEpochMs = 1_797_768_005_000L,
                     ),
                     focusedTargetId = "p2",
-                    nowEpochMs = 1_797_768_005_000L,
                 ),
                 actions = PreviewNoOpActions,
             )

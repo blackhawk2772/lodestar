@@ -8,7 +8,7 @@
 
 - **Zero-PII & pure-RAM ephemeral**: No accounts, no database, and no external cache in v1. All active **Excursions** and live **Positions** live strictly in RAM inside a single Rust container and vanish on expiry.
 - **Outdoor-ready**: Hybrid heading (magnetometer + GPS course-over-ground for bikes), adaptive GPS cadence, and graceful offline staleness.
-- **Ultra-low-cost & portable**: Single rootless **Podman** OCI container running Rust (`axum` + `tokio`) with typed JSON over WebSockets — handles 10,000+ concurrent connections on one small Fly.io machine or Linux VPS.
+- **Ultra-low-cost & portable**: Single rootless **Podman** OCI container running Rust (`axum` + `tokio`) with compact typed JSON over HTTPS sync (`POST /v1/excursions/{id}/sync`) — handles 10,000+ concurrent active **Participants** on one small Fly.io machine or Linux VPS.
 
 ## Key Docs
 

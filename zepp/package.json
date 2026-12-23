@@ -1,0 +1,13 @@
+{
+  "name": "lodestar-zepp",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Lodestar standalone Zepp OS 3.0+ compass app (zero external test dependencies).",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@zeppos/zml": "0.0.27"
+  }
+}

@@ -1,0 +1,22 @@
+<settings>
+    <setting propertyKey="@Properties.display_name" title="@Strings.SettingDisplayName">
+        <settingConfig type="alphaNumeric" maxLength="32"/>
+    </setting>
+    <setting propertyKey="@Properties.join_code" title="@Strings.SettingJoinCode">
+        <settingConfig type="alphaNumeric" maxLength="8"/>
+    </setting>
+    <setting propertyKey="@Properties.backend_base_url" title="@Strings.SettingBackendUrl">
+        <settingConfig type="url"/>
+    </setting>
+    <setting propertyKey="@Properties.record_activity" title="@Strings.SettingRecordActivity">
+        <settingConfig type="boolean"/>
+    </setting>
+    <setting propertyKey="@Properties.activity_sport" title="@Strings.SettingActivitySport">
+        <settingConfig type="list">
+            <listEntry value="0">@Strings.SportHiking</listEntry>
+            <listEntry value="1">@Strings.SportCycling</listEntry>
+            <listEntry value="2">@Strings.SportRunning</listEntry>
+            <listEntry value="3">@Strings.SportGeneric</listEntry>
+        </settingConfig>
+    </setting>
+</settings>

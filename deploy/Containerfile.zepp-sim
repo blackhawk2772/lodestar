@@ -1,0 +1,57 @@
+# Rootless Zepp OS Simulator + Zeus CLI container for Lodestar.
+# Keeps Fedora/host OS clean (no Distrobox or host .deb extraction needed).
+# Base image pinned by immutable SHA-256 digest (node:22-bookworm-slim).
+FROM docker.io/library/node:22-bookworm-slim@sha256:3f85f6ebae3420802287ac84c5d8f12390b5b594d1348c23940151ea59a2e3e6
+
+ARG SIMULATOR_DEB=simulator_2.1.3_linux_amd64.deb
+ARG ZEUS_CLI_VERSION=1.10.3
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    HOME=/home/node
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        dbus-x11 \
+        fonts-dejavu-core \
+        libaio1 \
+        libasound2 \
+        libatk-bridge2.0-0 \
+        libatspi2.0-0 \
+        libcapstone4 \
+        libcups2 \
+        libdrm2 \
+        libgbm1 \
+        libgl1 \
+        libgtk-3-0 \
+        libnotify4 \
+        libnss3 \
+        libnuma1 \
+        libsasl2-2 \
+        libsdl2-2.0-0 \
+        libsecret-1-0 \
+        libuuid1 \
+        libvte-2.91-0 \
+        libxcomposite1 \
+        libxdamage1 \
+        libxrandr2 \
+        libxss1 \
+        libxtst6 \
+        xdg-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g "@zeppos/zeus-cli@${ZEUS_CLI_VERSION}" \
+    && npm cache clean --force
+
+COPY "${SIMULATOR_DEB}" /tmp/zepp-simulator.deb
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/zepp-simulator.deb \
+    && rm -f /tmp/zepp-simulator.deb \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod +x /opt/simulator/resources/firmware/start_qemu.sh /opt/simulator/resources/firmware/qemu_linux/qemu-system-arm \
+    && mkdir -p /home/node \
+    && chown -R node:node /home/node
+
+USER node
+WORKDIR /workspace/zepp

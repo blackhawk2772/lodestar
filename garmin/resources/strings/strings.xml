@@ -1,0 +1,25 @@
+<strings>
+    <string id="AppName">Lodestar</string>
+    <string id="SettingDisplayName">Display name</string>
+    <string id="SettingJoinCode">Join code (blank = Create as Host)</string>
+    <string id="SettingBackendUrl">Backend base URL</string>
+    <string id="SettingRecordActivity">Record local activity (off by default)</string>
+    <string id="SettingActivitySport">Local activity sport</string>
+    <string id="SportHiking">Hiking</string>
+    <string id="SportCycling">Cycling</string>
+    <string id="SportRunning">Running</string>
+    <string id="SportGeneric">Generic</string>
+    <string id="ParticipantsTitle">Participants</string>
+    <string id="JoinCodeLabel">Join Code</string>
+    <string id="PauseSharing">Pause Sharing</string>
+    <string id="ResumeSharing">Resume Sharing</string>
+    <string id="LeaveExcursion">Leave Excursion</string>
+    <string id="SharingPaused">Sharing paused</string>
+    <string id="OthersHidden">Others hidden</string>
+    <string id="ExcursionEnded">Excursion ended</string>
+    <string id="WaitingTargets">Waiting for Participants</string>
+    <string id="ExitSave">Save &amp; Exit</string>
+    <string id="ExitResume">Resume</string>
+    <string id="ExitDiscard">Discard &amp; Exit</string>
+    <string id="ExitConfirmTitle">Local Activity</string>
+</strings>

@@ -2,13 +2,13 @@ package dev.lodestar.app
 
 import dev.lodestar.shared.ActiveExcursion
 import dev.lodestar.shared.AdaptiveGpsCadence
-import dev.lodestar.shared.CadenceDeviceState
 import dev.lodestar.shared.ConnectionPhase
 import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.DisplayNameValidator
-import dev.lodestar.shared.ExcursionSyncLoop
+import dev.lodestar.shared.ExcursionController
+import dev.lodestar.shared.ExcursionState
+import dev.lodestar.shared.ExcursionTarget
 import dev.lodestar.shared.GeoPoint
-import dev.lodestar.shared.Geospatial
 import dev.lodestar.shared.GpsRequestProfile
 import dev.lodestar.shared.HeadingSource
 import dev.lodestar.shared.HybridHeadingController
@@ -16,12 +16,11 @@ import dev.lodestar.shared.JoinCodeFormatter
 import dev.lodestar.shared.LodestarClient
 import dev.lodestar.shared.LodestarOutcome
 import dev.lodestar.shared.ParticipantView
-import dev.lodestar.shared.PositionStaleness
 import dev.lodestar.shared.PositionView
-import dev.lodestar.shared.SyncPositionInput
-import dev.lodestar.shared.LodestarError
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,46 +44,31 @@ data class FeedbackEvent(
     val kind: FeedbackKind,
 )
 
-data class CompassTarget(
-    val targetId: String,
-    val displayName: String,
-    val isHost: Boolean,
-    val relativeBearingDeg: Double?,
-    val distanceMeters: Double?,
-    val elevationDeltaMeters: Double?,
-    val isFocused: Boolean,
-    val isStale: Boolean = false,
-    val stalenessLabel: String? = null,
-) {
-    fun formattedSummary(waitingLabel: String): String {
-        val dist = distanceMeters?.let(Geospatial::formatDistance) ?: return waitingLabel
-        val elev = elevationDeltaMeters?.let { " · ${Geospatial.formatElevationDelta(it)}" }.orEmpty()
-        val stale = stalenessLabel?.let { " · $it" }.orEmpty()
-        return "$dist$elev$stale"
-    }
-}
-
 data class StartExcursionUiState(
     val mode: EntryMode = EntryMode.START,
     val displayName: String = "",
     val joinCodeInput: String = "",
-    val isLoading: Boolean = false,
-    val errorMessage: String? = null,
-    val activeExcursion: ActiveExcursion? = null,
-    val connectionPhase: ConnectionPhase = ConnectionPhase.CONNECTING,
-    val isPaused: Boolean = false,
-    val participants: List<ParticipantView> = emptyList(),
-    val selfPosition: GeoPoint? = null,
-    val deviceHeadingDeg: Double = 0.0,
-    val headingSource: HeadingSource = HeadingSource.MAGNETOMETER,
-    val needsCalibration: Boolean = false,
-    val positions: Map<String, PositionView> = emptyMap(),
+    val excursionState: ExcursionState = ExcursionState(),
     val focusedTargetId: String? = null,
-    val nowEpochMs: Long = System.currentTimeMillis(),
-    val gpsRequestProfile: GpsRequestProfile = AdaptiveGpsCadence.DEFAULT_PROFILE,
     val feedbackEvent: FeedbackEvent? = null,
     val isEndConfirmationVisible: Boolean = false,
 ) {
+    val isLoading: Boolean get() = excursionState.isLoading
+    val errorMessage: String? get() = excursionState.errorMessage
+    val activeExcursion: ActiveExcursion? get() = excursionState.activeExcursion
+    val connectionPhase: ConnectionPhase get() = excursionState.connectionPhase
+    val isPaused: Boolean get() = excursionState.isPaused
+    val participants: List<ParticipantView> get() = excursionState.participants
+    val selfPosition: GeoPoint? get() = excursionState.selfPosition
+    val deviceHeadingDeg: Double get() = excursionState.deviceHeadingDeg
+    val headingSource: HeadingSource get() = excursionState.headingSource
+    val needsCalibration: Boolean get() = excursionState.needsCalibration
+    val positions: Map<String, PositionView> get() = excursionState.positions
+    val nowEpochMs: Long get() = excursionState.nowEpochMs
+    val gpsRequestProfile: GpsRequestProfile get() = excursionState.gpsRequestProfile
+    val showCalibrationPrompt: Boolean get() = excursionState.showCalibrationPrompt
+    val isSelfHost: Boolean get() = excursionState.isSelfHost
+
     val canSubmit: Boolean
         get() {
             if (isLoading) return false
@@ -95,88 +79,81 @@ data class StartExcursionUiState(
             }
         }
 
-    val targets: List<CompassTarget>
-        get() {
-            if (isPaused) return emptyList()
-            val selfId = activeExcursion?.participantId
-            return participants
-                .filter { it.participantId != selfId }
-                .map { participant ->
-                    val pos = positions[participant.participantId]
-                    val vector = if (selfPosition != null && pos != null) {
-                        Geospatial.vectorTo(selfPosition, pos.toGeoPoint())
-                    } else {
-                        null
-                    }
-                    val staleness = pos?.let {
-                        PositionStaleness.evaluate(it.serverReceivedAt, nowEpochMs)
-                    }
-                    CompassTarget(
-                        targetId = participant.participantId,
-                        displayName = participant.displayName,
-                        isHost = participant.isHost,
-                        relativeBearingDeg = vector?.let {
-                            Geospatial.relativeBearingDegrees(it.bearingDeg, deviceHeadingDeg)
-                        },
-                        distanceMeters = vector?.distanceMeters,
-                        elevationDeltaMeters = vector?.elevationDeltaMeters,
-                        isFocused = participant.participantId == focusedTargetId,
-                        isStale = staleness?.isStale ?: false,
-                        stalenessLabel = staleness?.label,
-                    )
-                }
+    val targets: List<ExcursionTarget>
+        get() = excursionState.targets.map { t ->
+            if (t.targetId == focusedTargetId) t.copy(isFocused = true) else t
         }
 
-    val focusedTarget: CompassTarget?
+    val focusedTarget: ExcursionTarget?
         get() = targets.firstOrNull { it.isFocused }
-
-    val showCalibrationPrompt: Boolean
-        get() = needsCalibration && headingSource != HeadingSource.GPS_COURSE
-
-    val isSelfHost: Boolean
-        get() {
-            val selfId = activeExcursion?.participantId ?: return false
-            return participants.any { it.participantId == selfId && it.isHost }
-        }
 }
 
 class StartExcursionStateHolder(
     private val client: LodestarClient,
     private val scope: CoroutineScope,
-    private val headingController: HybridHeadingController = HybridHeadingController(),
-    private val cadence: AdaptiveGpsCadence = AdaptiveGpsCadence(),
-    private val nowEpochMsProvider: () -> Long = System::currentTimeMillis,
+    headingController: HybridHeadingController = HybridHeadingController(),
+    cadence: AdaptiveGpsCadence = AdaptiveGpsCadence(),
+    nowEpochMsProvider: () -> Long = System::currentTimeMillis,
+    private val controller: ExcursionController = ExcursionController(
+        client = client,
+        scope = scope,
+        headingController = headingController,
+        cadence = cadence,
+        nowEpochMsProvider = nowEpochMsProvider,
+    ),
 ) {
-    private var cadenceState = CadenceDeviceState(
-        isMoving = true,
-        isBackgrounded = false,
-        isLowBattery = false,
-    )
-
-    private val _uiState = MutableStateFlow(
-        StartExcursionUiState(
-            nowEpochMs = nowEpochMsProvider(),
-            gpsRequestProfile = cadence.currentProfile(cadenceState),
-        ),
-    )
+    private val _uiState = MutableStateFlow(StartExcursionUiState(excursionState = controller.state.value))
     val uiState: StateFlow<StartExcursionUiState> = _uiState.asStateFlow()
 
-    @Volatile
-    private var activeSyncLoop: ExcursionSyncLoop? = null
-    private var syncCollectorJob: Job? = null
     private var hostActionJob: Job? = null
     private val nextFeedbackId = AtomicLong(1L)
 
+    private val stateCollectorJob: Job = scope.launch(
+        context = Dispatchers.Unconfined,
+        start = CoroutineStart.UNDISPATCHED,
+    ) {
+        controller.state.collect { excursionState ->
+            var activeChanged = false
+            _uiState.update { state ->
+                val changed = state.excursionState.activeExcursion?.excursionId != excursionState.activeExcursion?.excursionId ||
+                    state.excursionState.activeExcursion?.participantId != excursionState.activeExcursion?.participantId
+                activeChanged = changed
+                val nextFocused = when {
+                    changed -> null
+                    excursionState.isPaused -> null
+                    else -> state.focusedTargetId?.takeIf { id ->
+                        excursionState.participants.any { it.participantId == id }
+                    }
+                }
+                state.copy(
+                    excursionState = excursionState,
+                    focusedTargetId = nextFocused,
+                    feedbackEvent = if (changed) null else state.feedbackEvent,
+                    isEndConfirmationVisible = !changed &&
+                        state.isEndConfirmationVisible &&
+                        excursionState.isSelfHost,
+                )
+            }
+            if (activeChanged) {
+                hostActionJob?.cancel()
+                hostActionJob = null
+            }
+        }
+    }
+
     fun onSelectMode(mode: EntryMode) {
-        _uiState.update { it.copy(mode = mode, errorMessage = null) }
+        _uiState.update { it.copy(mode = mode) }
+        controller.clearError()
     }
 
     fun onDisplayNameChange(value: String) {
-        _uiState.update { it.copy(displayName = value, errorMessage = null) }
+        _uiState.update { it.copy(displayName = value) }
+        controller.clearError()
     }
 
     fun onJoinCodeChange(value: String) {
-        _uiState.update { it.copy(joinCodeInput = value, errorMessage = null) }
+        _uiState.update { it.copy(joinCodeInput = value) }
+        controller.clearError()
     }
 
     fun onSubmit() {
@@ -187,35 +164,18 @@ class StartExcursionStateHolder(
     }
 
     fun onStartExcursion() {
-        val current = _uiState.value
-        if (current.isLoading) return
-
-        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-        scope.launch {
-            handleExcursionOutcome(client.createExcursion(current.displayName))
-        }
+        controller.createExcursion(_uiState.value.displayName)
     }
 
     fun onJoinExcursion() {
         val current = _uiState.value
-        if (current.isLoading) return
-
-        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-        scope.launch {
-            handleExcursionOutcome(
-                client.joinExcursion(current.joinCodeInput, current.displayName),
-            )
-        }
+        controller.joinExcursion(current.joinCodeInput, current.displayName)
     }
 
     fun onLeaveExcursion() {
-        val leaving = _uiState.value.activeExcursion
-        resetActiveExcursion(nextExcursion = null, errorMessage = null)
-        if (leaving != null) {
-            scope.launch {
-                client.leaveExcursion(leaving.excursionId, leaving.sessionToken)
-            }
-        }
+        hostActionJob?.cancel()
+        hostActionJob = null
+        controller.leaveExcursion()
     }
 
     fun onJoinCodeCopied() {
@@ -229,50 +189,26 @@ class StartExcursionStateHolder(
         }
     }
 
-    private fun emitFeedback(kind: FeedbackKind) {
-        val event = FeedbackEvent(id = nextFeedbackId.getAndIncrement(), kind = kind)
-        _uiState.update { it.copy(feedbackEvent = event) }
-    }
-
-    private fun updateActiveExcursion(
-        excursionId: String,
-        feedbackKind: FeedbackKind,
-        transform: (ActiveExcursion) -> ActiveExcursion,
-    ) {
-        _uiState.update { state ->
-            val current = state.activeExcursion
-            if (current == null || current.excursionId != excursionId) {
-                return@update state
-            }
-            state.copy(
-                activeExcursion = transform(current),
-                errorMessage = null,
-                feedbackEvent = FeedbackEvent(
-                    id = nextFeedbackId.getAndIncrement(),
-                    kind = feedbackKind,
-                ),
-            )
-        }
-    }
-
     fun onRotateJoinCode() = launchHostAction(
         request = { excursion -> client.rotateJoinCode(excursion.excursionId, excursion.sessionToken) },
         onSuccess = { excursion, newCode ->
-            updateActiveExcursion(excursion.excursionId, FeedbackKind.JOIN_CODE_ROTATED) { current ->
+            val updated = controller.updateActiveExcursion(excursion.excursionId) { current ->
                 current.copy(
                     joinCode = newCode,
                     formattedJoinCode = JoinCodeFormatter.formatForDisplay(newCode),
                 )
             }
+            if (updated) emitFeedback(FeedbackKind.JOIN_CODE_ROTATED)
         },
     )
 
     fun onExtendExcursion() = launchHostAction(
         request = { excursion -> client.extendExcursion(excursion.excursionId, excursion.sessionToken) },
         onSuccess = { excursion, newExpiry ->
-            updateActiveExcursion(excursion.excursionId, FeedbackKind.EXCURSION_EXTENDED) { current ->
+            val updated = controller.updateActiveExcursion(excursion.excursionId) { current ->
                 current.copy(expiresAt = newExpiry)
             }
+            if (updated) emitFeedback(FeedbackKind.EXCURSION_EXTENDED)
         },
     )
 
@@ -293,11 +229,41 @@ class StartExcursionStateHolder(
             cancelInFlight = true,
             request = { excursion -> client.endExcursion(excursion.excursionId, excursion.sessionToken) },
             onSuccess = { excursion, _ ->
-                if (_uiState.value.activeExcursion?.excursionId == excursion.excursionId) {
-                    resetActiveExcursion(nextExcursion = null, errorMessage = null)
-                }
+                controller.endExcursionLocally(excursion.excursionId)
             },
         )
+    }
+
+    fun onTogglePause() = controller.togglePause()
+
+    fun onNetworkAvailable() = controller.onNetworkAvailable()
+
+    fun onClockTick() = controller.onClockTick()
+
+    fun onDevicePowerOrAppState(
+        isBackgrounded: Boolean? = null,
+        isLowBattery: Boolean? = null,
+    ) = controller.onDevicePowerOrAppState(isBackgrounded, isLowBattery)
+
+    fun onSensorEvent(event: DeviceSensorEvent) = controller.onSensorEvent(event)
+
+    fun onSelectTarget(targetId: String?) {
+        _uiState.update { state ->
+            val next = if (state.focusedTargetId == targetId) null else targetId
+            state.copy(focusedTargetId = next)
+        }
+    }
+
+    fun dispose() {
+        stateCollectorJob.cancel()
+        hostActionJob?.cancel()
+        hostActionJob = null
+        controller.dispose()
+    }
+
+    private fun emitFeedback(kind: FeedbackKind) {
+        val event = FeedbackEvent(id = nextFeedbackId.getAndIncrement(), kind = kind)
+        _uiState.update { it.copy(feedbackEvent = event) }
     }
 
     private fun <T> launchHostAction(
@@ -316,232 +282,13 @@ class StartExcursionStateHolder(
         hostActionJob = scope.launch {
             when (val outcome = request(excursion)) {
                 is LodestarOutcome.Success -> onSuccess(excursion, outcome.value)
-                is LodestarOutcome.Failure -> _uiState.update { state ->
-                    if (state.activeExcursion?.excursionId != excursion.excursionId) {
-                        state
-                    } else {
-                        state.copy(errorMessage = outcome.error.message)
-                    }
-                }
+                is LodestarOutcome.Failure ->
+                    controller.setErrorForExcursion(excursion.excursionId, outcome.error.message)
             }
         }
-    }
-
-    fun onTogglePause() {
-        val current = _uiState.value
-        if (current.activeExcursion == null) return
-        val nextPaused = !current.isPaused
-        _uiState.update { state ->
-            if (state.activeExcursion == null) {
-                state
-            } else if (nextPaused) {
-                state.copy(
-                    isPaused = true,
-                    positions = emptyMap(),
-                    focusedTargetId = null,
-                )
-            } else {
-                state.copy(isPaused = false)
-            }
-        }
-        activeSyncLoop?.setPaused(nextPaused)
-    }
-
-    fun onNetworkAvailable() {
-        activeSyncLoop?.triggerImmediateSync()
-    }
-
-    fun onClockTick() {
-        _uiState.update { it.copy(nowEpochMs = nowEpochMsProvider()) }
-    }
-
-    fun onDevicePowerOrAppState(
-        isBackgrounded: Boolean? = null,
-        isLowBattery: Boolean? = null,
-    ) {
-        cadenceState = cadenceState.copy(
-            isBackgrounded = isBackgrounded ?: cadenceState.isBackgrounded,
-            isLowBattery = isLowBattery ?: cadenceState.isLowBattery,
-        )
-        val profile = cadence.currentProfile(cadenceState)
-        _uiState.update {
-            it.copy(gpsRequestProfile = profile)
-        }
-        activeSyncLoop?.onCadenceChanged(profile.minIntervalMs)
-    }
-
-    fun onSensorEvent(event: DeviceSensorEvent) {
-        val fused = headingController.onSensorEvent(event)
-        when (event) {
-            is DeviceSensorEvent.MagneticHeading -> _uiState.update {
-                it.copy(
-                    deviceHeadingDeg = fused.headingDeg,
-                    headingSource = fused.source,
-                    needsCalibration = fused.needsCalibration,
-                )
-            }
-            is DeviceSensorEvent.MagnetometerAccuracyChanged -> _uiState.update {
-                it.copy(needsCalibration = fused.needsCalibration)
-            }
-            is DeviceSensorEvent.PositionFix -> {
-                if (event.speedMps != null) {
-                    cadenceState = cadenceState.copy(
-                        isMoving = AdaptiveGpsCadence.isMovingSpeed(event.speedMps),
-                    )
-                }
-                val profile = cadence.currentProfile(cadenceState)
-                _uiState.update {
-                    it.copy(
-                        selfPosition = event.position,
-                        deviceHeadingDeg = fused.headingDeg,
-                        headingSource = fused.source,
-                        needsCalibration = fused.needsCalibration,
-                        gpsRequestProfile = profile,
-                        nowEpochMs = nowEpochMsProvider(),
-                        errorMessage = null,
-                    )
-                }
-                activeSyncLoop?.onCadenceChanged(profile.minIntervalMs)
-                if (!_uiState.value.isPaused &&
-                    cadence.shouldPublish(event.position, event.elapsedRealtimeMs, cadenceState)
-                ) {
-                    activeSyncLoop?.updatePosition(
-                        SyncPositionInput(
-                            lat = event.position.latDeg,
-                            lng = event.position.lngDeg,
-                            altMeters = event.position.altMeters,
-                            headingDeg = event.courseDeg,
-                            accuracyMeters = event.accuracyMeters,
-                            recordedAt = event.recordedAtIso,
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun onSelectTarget(targetId: String?) {
-        _uiState.update { state ->
-            val next = if (state.focusedTargetId == targetId) null else targetId
-            state.copy(focusedTargetId = next)
-        }
-    }
-
-    fun dispose() {
-        closeActiveSync()
-    }
-
-    private fun resetActiveExcursion(
-        nextExcursion: ActiveExcursion?,
-        errorMessage: String?,
-    ) {
-        closeActiveSync()
-        hostActionJob?.cancel()
-        hostActionJob = null
-        headingController.reset()
-        cadence.reset()
-        _uiState.update {
-            it.copy(
-                isLoading = false,
-                activeExcursion = nextExcursion,
-                connectionPhase = ConnectionPhase.CONNECTING,
-                isPaused = false,
-                participants = emptyList(),
-                selfPosition = null,
-                deviceHeadingDeg = 0.0,
-                headingSource = HeadingSource.MAGNETOMETER,
-                needsCalibration = false,
-                positions = emptyMap(),
-                focusedTargetId = null,
-                nowEpochMs = nowEpochMsProvider(),
-                errorMessage = errorMessage,
-                feedbackEvent = null,
-                isEndConfirmationVisible = false,
-            )
-        }
-    }
-
-    private fun handleExcursionOutcome(outcome: LodestarOutcome<ActiveExcursion>) {
-        when (outcome) {
-            is LodestarOutcome.Success -> {
-                val excursion = outcome.value
-                resetActiveExcursion(nextExcursion = excursion, errorMessage = null)
-                startSyncLoop(excursion)
-            }
-            is LodestarOutcome.Failure -> _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    errorMessage = outcome.error.message,
-                )
-            }
-        }
-    }
-
-    private fun startSyncLoop(excursion: ActiveExcursion) {
-        val loop = ExcursionSyncLoop(
-            excursionId = excursion.excursionId,
-            sessionToken = excursion.sessionToken,
-            client = client,
-            scope = scope,
-            initialIntervalMs = _uiState.value.gpsRequestProfile.minIntervalMs,
-        )
-        activeSyncLoop = loop
-        syncCollectorJob = scope.launch {
-            loop.state.collect { sync ->
-                if (sync.terminalError != null) {
-                    val message = when (sync.terminalError) {
-                        is LodestarError.NotFound -> EXCURSION_ENDED_MESSAGE
-                        else -> sync.terminalError!!.message
-                    }
-                    resetActiveExcursion(nextExcursion = null, errorMessage = message)
-                    return@collect
-                }
-                val nowMs = nowEpochMsProvider()
-                _uiState.update { state ->
-                    val active = state.activeExcursion ?: return@update state
-                    if (active.excursionId != excursion.excursionId ||
-                        active.participantId != excursion.participantId
-                    ) {
-                        return@update state
-                    }
-                    val updatedCode = sync.joinCode ?: active.joinCode
-                    val updatedActive = active.copy(
-                        joinCode = updatedCode,
-                        formattedJoinCode = JoinCodeFormatter.formatForDisplay(updatedCode),
-                        expiresAt = sync.expiresAt ?: active.expiresAt,
-                    )
-                    val nextPositions = if (sync.isPaused) emptyMap() else sync.positions
-                    val nextFocused = state.focusedTargetId?.takeIf { id ->
-                        !sync.isPaused && sync.participants.any { it.participantId == id }
-                    }
-                    val stillHost = sync.participants.any {
-                        it.participantId == active.participantId && it.isHost
-                    }
-                    state.copy(
-                        activeExcursion = updatedActive,
-                        connectionPhase = sync.phase,
-                        isPaused = sync.isPaused,
-                        participants = sync.participants,
-                        positions = nextPositions,
-                        focusedTargetId = nextFocused,
-                        nowEpochMs = nowMs,
-                        errorMessage = if (sync.phase == ConnectionPhase.CONNECTED) null else state.errorMessage,
-                        isEndConfirmationVisible = state.isEndConfirmationVisible && stillHost,
-                    )
-                }
-            }
-        }
-        loop.start()
-    }
-
-    private fun closeActiveSync() {
-        syncCollectorJob?.cancel()
-        syncCollectorJob = null
-        activeSyncLoop?.close()
-        activeSyncLoop = null
     }
 
     companion object {
-        const val EXCURSION_ENDED_MESSAGE: String = "Excursion ended — start or rejoin"
+        const val EXCURSION_ENDED_MESSAGE: String = ExcursionController.EXCURSION_ENDED_MESSAGE
     }
 }

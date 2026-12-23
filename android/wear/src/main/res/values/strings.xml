@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lodestar</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_title">Lodestar</string>
+    <string name="onboarding_display_name_hint">Display name</string>
+    <string name="onboarding_join_code_hint">Join code (6 chars)</string>
+    <string name="onboarding_action_join">Join Excursion</string>
+    <string name="onboarding_action_create">Create Excursion</string>
+    <string name="onboarding_status_working">Connecting…</string>
+
+    <!-- Screen 1: Focus-locked Compass -->
+    <string name="compass_waiting_gps">Waiting for GPS…</string>
+    <string name="compass_waiting_targets">Waiting for Participants…</string>
+    <string name="compass_waiting_position">Waiting for Position…</string>
+    <string name="compass_calibration_hint">Move watch in figure-8 to calibrate</string>
+    <string name="compass_paused_title">Sharing paused</string>
+    <string name="compass_paused_subtitle">Others hidden</string>
+    <string name="compass_reconnecting">Reconnecting…</string>
+    <string name="compass_action_participants">Participants</string>
+    <string name="compass_action_resume">Resume Sharing</string>
+    <string name="compass_ambient_paused">Paused</string>
+
+    <!-- Screen 2: Participant List & Controls -->
+    <string name="participants_title">Participants</string>
+    <string name="participants_join_code_label">Join Code</string>
+    <string name="participants_host_badge">Host</string>
+    <string name="participants_focused_badge">Focused</string>
+    <string name="participants_empty">No other Participants yet</string>
+    <string name="participants_paused_note">Sharing paused — others hidden</string>
+    <string name="participants_action_pause">Pause Sharing</string>
+    <string name="participants_action_resume">Resume Sharing</string>
+    <string name="participants_action_leave">Leave Excursion</string>
+    <string name="participants_action_back">Compass</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_compass_arrow">Compass arrow pointing toward %1$s</string>
+</resources>

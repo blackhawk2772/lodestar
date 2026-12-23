@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Containerized physical Android phone & emulator helper (zero host ADB/SDK/Gradle installs).
+# Containerized Android phone / Wear OS & emulator helper (zero host ADB/SDK/Gradle installs).
 # Uses a persistent ADB server container (lodestar-adb-server) so `connect`, `devices`,
 # `reverse`, `install`, and `launch` preserve ADB transport state across invocations.
 
@@ -12,8 +12,10 @@ ADB_CONTAINER_NAME="${ADB_CONTAINER_NAME:-lodestar-adb-server}"
 ADB_PORT="${ADB_PORT:-5037}"
 BACKEND_PORT="${BACKEND_PORT:-8080}"
 BACKEND_BASE_URL="${BACKEND_BASE_URL:-http://127.0.0.1:${BACKEND_PORT}}"
-APK_PATH="/workspace/android/app/build/outputs/apk/debug/app-debug.apk"
-MAIN_ACTIVITY="dev.lodestar.app/.MainActivity"
+GRADLE_MODULE="${GRADLE_MODULE:-:app}"
+APK_PATH="${APK_PATH:-/workspace/android/app/build/outputs/apk/debug/app-debug.apk}"
+MAIN_ACTIVITY="${MAIN_ACTIVITY:-dev.lodestar.app/.MainActivity}"
+SCRIPT_NAME="${SCRIPT_NAME:-scripts/android-device.sh}"
 
 tty_flags=()
 if [[ -t 0 && -t 1 ]]; then
@@ -47,18 +49,18 @@ run_in_builder() {
 }
 
 usage() {
-    cat <<'EOF'
-Usage: scripts/android-device.sh <command> [args...]
+    cat <<EOF
+Usage: ${SCRIPT_NAME} <command> [args...]
 
 Commands:
-  pair <ip:port> [code]   Pair phone over Wireless Debugging (adb pair)
-  connect <ip:port>       Connect to paired phone or emulator (persists via lodestar-adb-server)
+  pair <ip:port> [code]   Pair device over Wireless Debugging (adb pair)
+  connect <ip:port>       Connect to paired device or emulator (persists via lodestar-adb-server)
   devices                 List connected ADB devices
   reverse [port]          Forward device localhost:<port> to host (default: 8080)
-  build [url]             Build debug APK with -PbackendBaseUrl=<url> (default: http://127.0.0.1:8080)
-  install                 Install debug APK onto connected device (adb install -r)
-  launch                  Launch Lodestar MainActivity on connected device
-  deploy <ip:port>        Connect, reverse tcp:<port>, build APK, install, and launch (targets <ip:port>)
+  build [url]             Build ${GRADLE_MODULE} debug APK with -PbackendBaseUrl=<url> (default: http://127.0.0.1:8080)
+  install                 Install ${GRADLE_MODULE} debug APK onto connected device (adb install -r)
+  launch                  Launch ${MAIN_ACTIVITY} on connected device
+  deploy <ip:port>        Connect, reverse tcp:<port>, build ${GRADLE_MODULE} APK, install, and launch (targets <ip:port>)
   adb-stop                Stop the persistent containerized ADB server
 EOF
 }
@@ -94,7 +96,7 @@ case "${cmd}" in
         ;;
     build)
         url="${1:-${BACKEND_BASE_URL}}"
-        run_in_builder gradle :app:assembleDebug "-PbackendBaseUrl=${url}" --no-daemon
+        run_in_builder gradle "${GRADLE_MODULE}:assembleDebug" "-PbackendBaseUrl=${url}" --no-daemon
         ;;
     install)
         ensure_adb_server
@@ -119,10 +121,10 @@ case "${cmd}" in
                 exit 1
             fi
             adb -s "$1" reverse "tcp:$2" "tcp:$2"
-            gradle :app:assembleDebug "-PbackendBaseUrl=$3" --no-daemon
-            adb -s "$1" install -r "$4"
-            adb -s "$1" shell am start -n "$5"
-        ' _ "${target}" "${BACKEND_PORT}" "${BACKEND_BASE_URL}" "${APK_PATH}" "${MAIN_ACTIVITY}"
+            gradle "$3:assembleDebug" "-PbackendBaseUrl=$4" --no-daemon
+            adb -s "$1" install -r "$5"
+            adb -s "$1" shell am start -n "$6"
+        ' _ "${target}" "${BACKEND_PORT}" "${GRADLE_MODULE}" "${BACKEND_BASE_URL}" "${APK_PATH}" "${MAIN_ACTIVITY}"
         ;;
     adb-stop)
         podman rm -f "${ADB_CONTAINER_NAME}" >/dev/null 2>&1 || true

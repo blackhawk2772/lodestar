@@ -1,0 +1,55 @@
+{
+  "displayNames": [
+    { "input": "  Alex  ", "expected": "Alex" },
+    { "input": "", "expected": null },
+    { "input": "   ", "expected": null },
+    { "input": "12345678901234567890123456789012", "expected": "12345678901234567890123456789012" },
+    { "input": "123456789012345678901234567890123", "expected": null }
+  ],
+  "joinCodes": [
+    { "input": "k7m-olx", "normalized": "K7M01X", "formatted": "K7M-01X" },
+    { "input": " K7M 9PX ", "normalized": "K7M9PX", "formatted": "K7M-9PX" },
+    { "input": "i1l0o2", "normalized": "111002", "formatted": "111-002" },
+    { "input": "ab-12", "normalized": null, "formatted": null },
+    { "input": "K7M9PU", "normalized": null, "formatted": null }
+  ],
+  "vectors": [
+    {
+      "name": "due_north_111m_uphill_25m",
+      "from": { "lat": 37.7749, "lng": -122.4194, "alt_m": 100 },
+      "to": { "lat": 37.7759, "lng": -122.4194, "alt_m": 125 },
+      "expectedBearingDeg": 0,
+      "expectedDistanceM": 111.19,
+      "expectedElevationDeltaM": 25,
+      "expectedDistanceLabel": "111 m",
+      "expectedElevationLabel": "+25 m"
+    },
+    {
+      "name": "due_east_equator_1112m_downhill_12m",
+      "from": { "lat": 0, "lng": 0, "alt_m": 50 },
+      "to": { "lat": 0, "lng": 0.01, "alt_m": 38 },
+      "expectedBearingDeg": 90,
+      "expectedDistanceM": 1111.95,
+      "expectedElevationDeltaM": -12,
+      "expectedDistanceLabel": "1.1 km",
+      "expectedElevationLabel": "-12 m"
+    }
+  ],
+  "relativeBearings": [
+    { "targetBearingDeg": 0, "deviceHeadingDeg": 90, "expected": -90 },
+    { "targetBearingDeg": 350, "deviceHeadingDeg": 10, "expected": -20 },
+    { "targetBearingDeg": 10, "deviceHeadingDeg": 350, "expected": 20 }
+  ],
+  "hybridHeading": [
+    { "magneticHeadingDeg": 120, "gpsCourseDeg": 270, "speedMps": 0.5, "expected": 120, "source": "magnetometer" },
+    { "magneticHeadingDeg": 120, "gpsCourseDeg": 270, "speedMps": 1.38, "expected": 120, "source": "magnetometer" },
+    { "magneticHeadingDeg": 120, "gpsCourseDeg": 270, "speedMps": 1.39, "expected": 270, "source": "gps_course" },
+    { "magneticHeadingDeg": 120, "gpsCourseDeg": null, "speedMps": 4.0, "expected": 120, "source": "magnetometer" }
+  ],
+  "staleness": [
+    { "ageSeconds": 59, "isStale": false, "label": null },
+    { "ageSeconds": 60, "isStale": true, "label": "1m ago" },
+    { "ageSeconds": 180, "isStale": true, "label": "3m ago" },
+    { "ageSeconds": 3600, "isStale": true, "label": "1h ago" }
+  ]
+}

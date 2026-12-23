@@ -40,13 +40,13 @@ During group outdoor activities — bike rides, hikes, trail runs, and excursion
    - Rules: max **1 active Excursion** per device, max **30 Participants** per **Excursion**, automatic max-duration expiry (24h, extendable).
    - **Host** controls: rotate the join code or end the **Excursion** early. If the **Host** leaves, the earliest remaining **Participant** is auto-promoted to **Host** so the ride continues uninterrupted.
    - **Reciprocal visibility**: pausing location sharing (or revoking permission) immediately stops seeing other **Participants**; unpausing delivers a fresh `Snapshot` immediately.
-   - Backend rate limiting on Excursion creation, failed join-code attempts (per-IP brute-force protection), and WebSocket message rates.
+   - Backend rate limiting on Excursion creation, failed join-code attempts (per-IP brute-force protection), and per-session HTTP sync rates.
 3. **Live Compass (Android Phone v1)**:
    - Multi-marker compass bezel with focus-lock on one **Target** (arrow, distance, elevation delta, staleness age).
    - Hybrid heading (true-north declination-corrected magnetometer when still/walking, blended with GPS course-over-ground ≥ ~5 km/h, plus calibration prompt).
    - Adaptive GPS cadence (3–5s moving with ≥3m displacement filter + 30s heartbeat; 15–30s stationary/background; 60s low-battery) inside an Android Location Foreground Service so screen-off / pocket usage stays alive.
    - Graceful offline staleness (30–60m disconnect grace window keeping last-known **Position** + dimmed age indicator, with seamless reconnect via `session_token`).
-4. **Privacy-Preserving Telemetry**: Non-PII Prometheus `/metrics` (active WebSockets, active/total Excursions, durations, coarse country counts via Cloudflare `CF-IPCountry` header with raw IP discarded).
+4. **Privacy-Preserving Telemetry**: Non-PII Prometheus `/metrics` (active synced **Participants**, active/total Excursions, sync throughput/latency, durations, coarse country counts via Cloudflare `CF-IPCountry` header with raw IP discarded).
 
 ## Roadmap (Post-v1)
 
@@ -65,5 +65,5 @@ During group outdoor activities — bike rides, hikes, trail runs, and excursion
 
 - A group of friends can install the Android app, join an **Excursion** in under 15 seconds via a 6-character code, and point to each other on a real bike ride or hike.
 - Compass arrow stays steady on a moving bike (hybrid heading) and recovers cleanly after cellular dead zones.
-- Single Rust container sustains **10,000 concurrent WebSocket users** on modest resources at minimal monthly cost.
+- Single Rust container sustains **10,000 concurrent active Participants** on modest resources at minimal monthly cost.
 - Zero durable PII exists anywhere on the server.

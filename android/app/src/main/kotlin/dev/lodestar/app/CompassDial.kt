@@ -39,7 +39,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.lodestar.app.ui.theme.LodestarTheme
-import dev.lodestar.shared.Geospatial
+import dev.lodestar.shared.ExcursionTarget
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -56,8 +56,8 @@ private fun bezelPoint(center: Offset, radius: Float, bearingDeg: Double): Offse
 @Composable
 fun CompassDial(
     deviceHeadingDeg: Double,
-    targets: List<CompassTarget>,
-    focusedTarget: CompassTarget?,
+    targets: List<ExcursionTarget>,
+    focusedTarget: ExcursionTarget?,
     onSelectTarget: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -306,7 +306,7 @@ fun CompassDial(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val distanceText = focusedTarget.distanceMeters?.let(Geospatial::formatDistance) ?: "Locating…"
+                val distanceText = focusedTarget.formattedDistance() ?: "Locating…"
                 Text(
                     text = distanceText,
                     style = MaterialTheme.typography.headlineMedium,
@@ -316,9 +316,9 @@ fun CompassDial(
                         MaterialTheme.colorScheme.primary
                     },
                 )
-                focusedTarget.elevationDeltaMeters?.let { elev ->
+                focusedTarget.formattedElevationDelta()?.let { elev ->
                     MetricPill(
-                        text = Geospatial.formatElevationDelta(elev),
+                        text = elev,
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -410,7 +410,7 @@ private fun CompassDialPreview() {
     LodestarTheme {
         Surface(color = MaterialTheme.colorScheme.background) {
             val targets = listOf(
-                CompassTarget(
+                ExcursionTarget(
                     targetId = "1",
                     displayName = "Alex",
                     isHost = true,
@@ -421,7 +421,7 @@ private fun CompassDialPreview() {
                     isStale = false,
                     stalenessLabel = null,
                 ),
-                CompassTarget(
+                ExcursionTarget(
                     targetId = "2",
                     displayName = "Sam",
                     isHost = false,

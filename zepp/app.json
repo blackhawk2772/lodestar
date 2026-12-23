@@ -1,0 +1,88 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1004201,
+    "appName": "Lodestar",
+    "appType": "app",
+    "version": {
+      "code": 1,
+      "name": "1.2.0"
+    },
+    "icon": "icon.png",
+    "vender": "Lodestar",
+    "description": "Standalone compass pointing to Excursion Participants over HTTPS sync."
+  },
+  "permissions": [
+    "device:os.local_storage",
+    "device:os.geolocation",
+    "device:os.compass",
+    "data:os.device.info",
+    "device:os.bg_service"
+  ],
+  "runtime": {
+    "apiVersion": {
+      "compatible": "3.0.0",
+      "target": "3.0.0",
+      "minVersion": "3.0.0"
+    }
+  },
+  "targets": {
+    "amazfit-balance": {
+      "module": {
+        "page": {
+          "pages": ["page/compass", "page/participants"]
+        },
+        "app-side": {
+          "path": "app-side/index"
+        },
+        "setting": {
+          "path": "setting/index"
+        }
+      },
+      "platforms": [
+        { "st": "r", "dw": 480 }
+      ],
+      "designWidth": 480
+    },
+    "amazfit-trex3": {
+      "module": {
+        "page": {
+          "pages": ["page/compass", "page/participants"]
+        },
+        "app-side": {
+          "path": "app-side/index"
+        },
+        "setting": {
+          "path": "setting/index"
+        }
+      },
+      "platforms": [
+        { "st": "r", "dw": 480 }
+      ],
+      "designWidth": 480
+    },
+    "amazfit-round-454": {
+      "module": {
+        "page": {
+          "pages": ["page/compass", "page/participants"]
+        },
+        "app-side": {
+          "path": "app-side/index"
+        },
+        "setting": {
+          "path": "setting/index"
+        }
+      },
+      "platforms": [
+        { "st": "r", "dw": 454 }
+      ],
+      "designWidth": 454
+    }
+  },
+  "i18n": {
+    "en-US": {
+      "appName": "Lodestar"
+    }
+  },
+  "defaultLanguage": "en-US"
+}

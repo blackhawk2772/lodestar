@@ -41,3 +41,10 @@ local.properties
 **/__pycache__/
 *.pyc
 
+# Watch build outputs & local packages
+garmin/bin/
+zepp/node_modules/
+zepp/dist/
+*.deb
+connectiq-sdk-manager*
+

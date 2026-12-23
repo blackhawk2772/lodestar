@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import dev.lodestar.androidcore.AndroidExcursionSensorAdapter
 import dev.lodestar.app.ui.theme.LodestarTheme
 import dev.lodestar.app.ui.theme.SharedPreferencesKeyValueStore
 import dev.lodestar.app.ui.theme.ThemePreferenceController
@@ -32,7 +33,7 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            if (ExcursionSensorController.hasLocationPermission(this) &&
+            if (AndroidExcursionSensorAdapter.hasLocationPermission(this) &&
                 ExcursionRuntime.stateHolder.uiState.value.activeExcursion != null
             ) {
                 ExcursionService.start(this)
@@ -60,7 +61,7 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(isActive) {
                 if (isActive) {
-                    val hasLoc = ExcursionSensorController.hasLocationPermission(this@MainActivity)
+                    val hasLoc = AndroidExcursionSensorAdapter.hasLocationPermission(this@MainActivity)
                     if (hasLoc) {
                         ExcursionService.start(this@MainActivity)
                     }
@@ -116,7 +117,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun missingExcursionPermissions(): List<String> = buildList {
-        if (!ExcursionSensorController.hasLocationPermission(this@MainActivity)) {
+        if (!AndroidExcursionSensorAdapter.hasLocationPermission(this@MainActivity)) {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }

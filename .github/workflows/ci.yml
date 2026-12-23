@@ -49,7 +49,7 @@ jobs:
         run: cargo deny check
 
   android:
-    name: Android (:shared tests & :app lint)
+    name: Android (:shared, :android-core, :app, :wear)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -67,9 +67,9 @@ jobs:
           gradle-version: "8.14.9"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Run :shared and :app unit tests, lint, and debug build
+      - name: Run :shared, :android-core, :app, and :wear checks
         working-directory: android
-        run: gradle :shared:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
+        run: gradle :shared:test :android-core:lintDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :wear:testDebugUnitTest :wear:lintDebug :wear:assembleDebug --no-daemon
 
   container:
     name: OCI Container Build
@@ -92,3 +92,24 @@ jobs:
 
       - name: Run simulated peer unit tests
         run: PYTHONPATH=scripts python3 -m unittest scripts/test_sim_peer.py
+
+  watches:
+    name: Watches (Zepp OS tests, Garmin XML & scripts)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Run Zepp OS pure-JS unit tests
+        run: node --test zepp/test/*.test.js
+
+      - name: Validate Garmin XML and watch simulator scripts
+        run: |
+          bash -n scripts/garmin-sim.sh scripts/zepp-sim.sh
+          node --check scripts/verify-v1.2-e2e.mjs
+          python3 -c 'import glob, xml.etree.ElementTree as ET; [ET.parse(p) for p in glob.glob("garmin/**/*.xml", recursive=True)]'

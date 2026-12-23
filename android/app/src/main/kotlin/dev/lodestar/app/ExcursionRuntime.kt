@@ -1,5 +1,6 @@
 package dev.lodestar.app
 
+import dev.lodestar.shared.ExcursionController
 import dev.lodestar.shared.LodestarNetwork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,10 +16,18 @@ object ExcursionRuntime {
         LodestarNetwork(BuildConfig.BACKEND_BASE_URL)
     }
 
+    internal val excursionController: ExcursionController by lazy {
+        ExcursionController(
+            client = network.client,
+            scope = appScope,
+        )
+    }
+
     val stateHolder: StartExcursionStateHolder by lazy {
         StartExcursionStateHolder(
             client = network.client,
             scope = appScope,
+            controller = excursionController,
         )
     }
 }

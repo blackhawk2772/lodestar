@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_channel_name">Active Excursion</string>
+    <string name="notification_channel_description">Keeps live compass and Position sharing active while the screen is locked</string>
+    <string name="notification_title">Lodestar Excursion</string>
+    <plurals name="notification_status_active">
+        <item quantity="one">%1$s · %2$d Participant</item>
+        <item quantity="other">%1$s · %2$d Participants</item>
+    </plurals>
+    <string name="notification_status_paused">%1$s · Sharing paused</string>
+    <string name="notification_status_reconnecting">%1$s · Reconnecting…</string>
+    <string name="notification_action_open">Open</string>
+    <string name="notification_action_pause">Pause</string>
+    <string name="notification_action_resume">Resume</string>
+    <string name="notification_action_leave">Leave</string>
+</resources>

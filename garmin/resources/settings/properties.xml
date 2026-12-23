@@ -1,0 +1,7 @@
+<properties>
+    <property id="display_name" type="string"></property>
+    <property id="join_code" type="string"></property>
+    <property id="backend_base_url" type="string">https://lodestar.example.com</property>
+    <property id="record_activity" type="boolean">false</property>
+    <property id="activity_sport" type="number">0</property>
+</properties>

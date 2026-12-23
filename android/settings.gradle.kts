@@ -16,4 +16,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "lodestar"
 include(":shared")
+include(":android-core")
 include(":app")
+include(":wear")

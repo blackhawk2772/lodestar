@@ -1,6 +1,5 @@
 package dev.lodestar.app
 
-import android.hardware.SensorManager
 import dev.lodestar.shared.CadenceMode
 import dev.lodestar.shared.ConnectionPhase
 import dev.lodestar.shared.DeviceSensorEvent
@@ -349,6 +348,7 @@ class StartExcursionStateHolderTest {
         runCurrent()
         assertNull(holder.uiState.value.activeExcursion)
         assertEquals(StartExcursionStateHolder.EXCURSION_ENDED_MESSAGE, holder.uiState.value.errorMessage)
+        holder.dispose()
     }
 
     @Test
@@ -403,6 +403,7 @@ class StartExcursionStateHolderTest {
         assertNull(holder.uiState.value.activeExcursion)
         assertFalse(holder.uiState.value.needsCalibration)
         assertTrue(backend.requests.any { it.path.endsWith("/leave") })
+        holder.dispose()
     }
 
     @Test
@@ -438,6 +439,7 @@ class StartExcursionStateHolderTest {
         holder.onConfirmEndExcursion()
         runCurrent()
         assertNull(holder.uiState.value.activeExcursion)
+        holder.dispose()
     }
 
     @Test
@@ -479,6 +481,7 @@ class StartExcursionStateHolderTest {
         assertFalse(holder.uiState.value.isEndConfirmationVisible)
         assertEquals(1, backend.requests.count { it.path.endsWith("/end") })
         assertNull(holder.uiState.value.activeExcursion)
+        holder.dispose()
     }
 
     @Test
@@ -703,6 +706,7 @@ class StartExcursionStateHolderTest {
         assertNull(holder.uiState.value.feedbackEvent)
         assertFalse(holder.uiState.value.isEndConfirmationVisible)
         assertNull(holder.uiState.value.activeExcursion)
+        holder.dispose()
     }
 
     @Test
@@ -718,5 +722,6 @@ class StartExcursionStateHolderTest {
 
         holder.onDisplayNameChange("Alex 2")
         assertNull(holder.uiState.value.errorMessage)
+        holder.dispose()
     }
 }

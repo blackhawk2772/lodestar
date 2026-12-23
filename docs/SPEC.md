@@ -1,8 +1,8 @@
 # Lodestar v1 — Technical Specification
 
-> Status: `ready-for-agent`
+> Status: `historical (v1 baseline)` — WebSocket transport was superseded by Pure HTTP Sync (`POST /v1/excursions/{id}/sync`); see [ADR 0004](adr/0004-cross-platform-watch-sync-and-scope.md) and [Architecture](ARCHITECTURE.md).
 > Canonical vocabulary: [GLOSSARY.md](../GLOSSARY.md)
-> Binding decisions: [ADR 0001](adr/0001-ephemeral-location-storage.md), [ADR 0002](adr/0002-standalone-native-kotlin-clients.md), [ADR 0003](adr/0003-zero-pii-data-minimization.md)
+> Binding decisions: [ADR 0001](adr/0001-ephemeral-location-storage.md), [ADR 0002](adr/0002-standalone-native-kotlin-clients.md), [ADR 0003](adr/0003-zero-pii-data-minimization.md), [ADR 0004](adr/0004-cross-platform-watch-sync-and-scope.md)
 
 ## Problem Statement
 

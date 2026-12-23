@@ -1,4 +1,4 @@
-package dev.lodestar.app
+package dev.lodestar.androidcore
 
 import android.Manifest
 import android.content.Context
@@ -20,11 +20,11 @@ import dev.lodestar.shared.MagnetometerAccuracy
 import java.time.Instant
 
 /**
- * Isolates Android [SensorManager] rotation-vector heading, magnetometer accuracy,
- * [GeomagneticField] declination, and [LocationManager] GPS streaming behind a single
- * [DeviceSensorEvent] seam outside Jetpack Compose UI.
+ * Shared Android adapter isolating [SensorManager] rotation-vector heading, magnetometer
+ * accuracy, [GeomagneticField] declination, and [LocationManager] GPS streaming behind
+ * `:shared`'s [DeviceSensorEvent] seam for both `:app` and `:wear`.
  */
-class ExcursionSensorController(
+class AndroidExcursionSensorAdapter(
     private val context: Context,
     private val onSensorEvent: (DeviceSensorEvent) -> Unit,
 ) {
@@ -82,20 +82,14 @@ class ExcursionSensorController(
             }
         }
 
-        if (!hasLocationPermission(context)) {
-            return
-        }
+        if (!hasLocationPermission(context)) return
 
         if (locationRegistered) {
-            if (profile != null) {
-                updateLocationProfile(profile)
-            }
+            if (profile != null) updateLocationProfile(profile)
             return
         }
 
-        if (profile != null) {
-            activeProfile = profile
-        }
+        if (profile != null) activeProfile = profile
         startLocationUpdates()
     }
 
@@ -133,7 +127,7 @@ class ExcursionSensorController(
         }
 
         val minIntervalMs = activeProfile?.minIntervalMs ?: 4_000L
-        // Keep OS-level minDistance at 0f so stationary fixes still arrive for the
+        // Keep OS-level minDistance at 0f so stationary Positions still arrive for the
         // 30s heartbeat and moving->stationary cadence transitions; AdaptiveGpsCadence
         // enforces the >=3m displacement filter in software.
         val registeredGps = runCatching {
