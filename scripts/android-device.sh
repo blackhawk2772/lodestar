@@ -11,7 +11,7 @@ BUILDER_IMAGE="${ANDROID_BUILDER_IMAGE:-localhost/lodestar-android-builder:lates
 ADB_CONTAINER_NAME="${ADB_CONTAINER_NAME:-lodestar-adb-server}"
 ADB_PORT="${ADB_PORT:-5037}"
 BACKEND_PORT="${BACKEND_PORT:-8080}"
-BACKEND_BASE_URL="${BACKEND_BASE_URL:-http://127.0.0.1:${BACKEND_PORT}}"
+BACKEND_BASE_URL="${BACKEND_BASE_URL:-https://lodestar-backend.fly.dev}"
 GRADLE_MODULE="${GRADLE_MODULE:-:app}"
 APK_PATH="${APK_PATH:-/workspace/android/app/build/outputs/apk/debug/app-debug.apk}"
 MAIN_ACTIVITY="${MAIN_ACTIVITY:-dev.lodestar.app/.MainActivity}"
@@ -57,7 +57,7 @@ Commands:
   connect <ip:port>       Connect to paired device or emulator (persists via lodestar-adb-server)
   devices                 List connected ADB devices
   reverse [port]          Forward device localhost:<port> to host (default: 8080)
-  build [url]             Build ${GRADLE_MODULE} debug APK with -PbackendBaseUrl=<url> (default: http://127.0.0.1:8080)
+  build [url]             Build ${GRADLE_MODULE} debug APK with -PbackendBaseUrl=<url> (default: https://lodestar-backend.fly.dev)
   install                 Install ${GRADLE_MODULE} debug APK onto connected device (adb install -r)
   launch                  Launch ${MAIN_ACTIVITY} on connected device
   deploy <ip:port>        Connect, reverse tcp:<port>, build ${GRADLE_MODULE} APK, install, and launch (targets <ip:port>)

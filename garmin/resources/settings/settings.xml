@@ -5,9 +5,6 @@
     <setting propertyKey="@Properties.join_code" title="@Strings.SettingJoinCode">
         <settingConfig type="alphaNumeric" maxLength="8"/>
     </setting>
-    <setting propertyKey="@Properties.backend_base_url" title="@Strings.SettingBackendUrl">
-        <settingConfig type="url"/>
-    </setting>
     <setting propertyKey="@Properties.record_activity" title="@Strings.SettingRecordActivity">
         <settingConfig type="boolean"/>
     </setting>

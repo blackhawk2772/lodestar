@@ -7,7 +7,7 @@ app = "lodestar-backend"
 primary_region = "fra"
 
 [build]
-  dockerfile = "deploy/Containerfile"
+  dockerfile = "Containerfile"
 
 [env]
   PORT = "8080"

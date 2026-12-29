@@ -26,6 +26,7 @@ Commands:
   sdkmanager             Launch Garmin Connect IQ SDK Manager GUI inside Podman (login & download SDK/devices)
   keygen                 Generate RSA 4096 DER developer key inside lodestar-garmin-home volume
   build                  Compile garmin/ with monkeyc (-w) inside Podman
+  package                Export signed garmin/bin/lodestar.iq package for Connect IQ Store upload
   test                   Run Monkey C unit tests in the Connect IQ Simulator (monkeydo -t) inside Podman
   sim                    Build and launch Lodestar in the Connect IQ Simulator GUI inside Podman
   shell                  Open an interactive shell inside the Garmin container
@@ -199,6 +200,19 @@ EOF
                 monkeyc -f /workspace/garmin/monkey.jungle -d \"\${GARMIN_DEVICE}\" -o /workspace/garmin/bin/lodestar.prg -y \"\${dev_key}\" -w
             "
         ;;
+    package)
+        require_podman
+        podman run --rm "${tty_flags[@]}" \
+            --userns=keep-id \
+            -e "HOME=/home/ubuntu" \
+            -v "${GARMIN_HOME_VOLUME}:/home/ubuntu" \
+            -v "${REPO_ROOT}:/workspace:z" \
+            "${GARMIN_SIM_IMAGE}" bash -euo pipefail -c "
+                ${RESOLVE_SDK_SNIPPET}
+                mkdir -p /workspace/garmin/bin
+                monkeyc -e -f /workspace/garmin/monkey.jungle -o /workspace/garmin/bin/lodestar.iq -y \"\${dev_key}\" -w
+            "
+        ;;
     test)
         require_podman
         build_gui_args
@@ -211,7 +225,12 @@ EOF
                 connectiq &
                 sim_pid=\$!
                 trap 'kill \"\${sim_pid}\" 2>/dev/null || true' EXIT
-                sleep 2
+                for _ in \$(seq 1 30); do
+                    if (echo >/dev/tcp/127.0.0.1/1234) >/dev/null 2>&1; then
+                        break
+                    fi
+                    sleep 0.5
+                done
                 monkeydo /workspace/garmin/bin/lodestar-test.prg \"\${GARMIN_DEVICE}\" -t
             "
         ;;
@@ -227,7 +246,12 @@ EOF
                 connectiq &
                 sim_pid=\$!
                 trap 'kill \"\${sim_pid}\" 2>/dev/null || true' EXIT
-                sleep 2
+                for _ in \$(seq 1 30); do
+                    if (echo >/dev/tcp/127.0.0.1/1234) >/dev/null 2>&1; then
+                        break
+                    fi
+                    sleep 0.5
+                done
                 monkeydo /workspace/garmin/bin/lodestar.prg \"\${GARMIN_DEVICE}\"
                 wait \"\${sim_pid}\"
             "

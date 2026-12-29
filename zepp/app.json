@@ -1,11 +1,11 @@
 {
   "configVersion": "v3",
   "app": {
-    "appId": 1004201,
+    "appId": 1117410,
     "appName": "Lodestar",
     "appType": "app",
     "version": {
-      "code": 1,
+      "code": 2,
       "name": "1.2.0"
     },
     "icon": "icon.png",
@@ -27,23 +27,6 @@
     }
   },
   "targets": {
-    "amazfit-balance": {
-      "module": {
-        "page": {
-          "pages": ["page/compass", "page/participants"]
-        },
-        "app-side": {
-          "path": "app-side/index"
-        },
-        "setting": {
-          "path": "setting/index"
-        }
-      },
-      "platforms": [
-        { "st": "r", "dw": 480 }
-      ],
-      "designWidth": 480
-    },
     "amazfit-trex3": {
       "module": {
         "page": {

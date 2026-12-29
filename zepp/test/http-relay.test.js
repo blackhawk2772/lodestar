@@ -226,7 +226,7 @@ describe("Slice 4: Zepp OS Side Service HTTP relay", () => {
     assert.deepEqual(defaults.data, {
       displayName: "",
       joinCode: "",
-      backendBaseUrl: "https://lodestar.example.com",
+      backendBaseUrl: "https://lodestar-backend.fly.dev",
       recordActivity: false,
       activitySport: "Hiking",
     });

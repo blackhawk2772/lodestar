@@ -215,7 +215,7 @@ module LodestarCore {
 
     function bearingDegrees(lat1Deg as Double, lng1Deg as Double, lat2Deg as Double, lng2Deg as Double) as Double {
         if (lat1Deg == lat2Deg && lng1Deg == lng2Deg) {
-            return 0.0;
+            return 0.0d;
         }
         var lat1 = Math.toRadians(lat1Deg);
         var lat2 = Math.toRadians(lat2Deg);

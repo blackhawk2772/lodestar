@@ -113,3 +113,23 @@ jobs:
           bash -n scripts/garmin-sim.sh scripts/zepp-sim.sh
           node --check scripts/verify-v1.2-e2e.mjs
           python3 -c 'import glob, xml.etree.ElementTree as ET; [ET.parse(p) for p in glob.glob("garmin/**/*.xml", recursive=True)]'
+
+  deploy:
+    name: Deploy Backend to Fly.io
+    needs: [backend, container]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-fly-io
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
+
+      - name: Deploy backend to Fly.io (single machine)
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy . -c deploy/fly.toml --ha=false

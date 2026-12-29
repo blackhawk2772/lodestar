@@ -13,11 +13,11 @@ class ActivityRecorder {
 
     private var _enabled as Boolean;
     private var _sportIndex as Number;
-    private var _sessionFactory as Object;
-    private var _session as Object? = null;
+    private var _sessionFactory as SessionFactoryPort;
+    private var _session as SessionPort? = null;
     private var _hasData as Boolean = false;
 
-    function initialize(enabled as Boolean, sportIndex as Number, sessionFactory as Object?) {
+    function initialize(enabled as Boolean, sportIndex as Number, sessionFactory as SessionFactoryPort?) {
         _enabled = enabled;
         _sportIndex = sportIndex;
         _sessionFactory = sessionFactory != null ? sessionFactory : new GarminSessionFactoryAdapter();

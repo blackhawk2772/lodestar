@@ -2,16 +2,17 @@
 <iq:manifest xmlns:iq="http://www.garmin.com/xml/connectiq" version="3">
     <iq:application
         entry="LodestarApp"
-        id="8f4a2e10-9c3d-4b7a-a1e2-6d5c4b3a2f10"
+        id="03c401d23a18496e19d0f4c897c61470"
         launcherIcon="@Drawables.LauncherIcon"
         minApiLevel="4.0.0"
         name="@Strings.AppName"
         type="watch-app"
-        version="1.2.0">
+        version="1.2.1">
         <iq:products>
             <iq:product id="fr265"/>
             <iq:product id="fr965"/>
             <iq:product id="fenix7"/>
+            <iq:product id="fenix7pro"/>
             <iq:product id="fenix847mm"/>
             <iq:product id="venu3"/>
         </iq:products>

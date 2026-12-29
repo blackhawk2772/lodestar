@@ -8,6 +8,47 @@ import Toybox.Timer;
 import Toybox.WatchUi;
 
 /**
+ * Structural port interfaces for ExcursionController and ActivityRecorder.
+ */
+typedef TransportPort as interface {
+    function postJson(
+        url as String,
+        payload as Dictionary?,
+        bearerToken as String?,
+        callback as Method(responseCode as Number, data as Dictionary?) as Void
+    ) as Void;
+};
+
+typedef ClockPort as interface {
+    function nowTimerMs() as Number;
+    function nowEpochSeconds() as Number;
+    function nowUtcIso8601() as String;
+};
+
+typedef TimerPort as interface {
+    function start(callback as Method() as Void, intervalMs as Number) as Void;
+    function stop() as Void;
+};
+
+typedef LifecyclePort as interface {
+    function requestUpdate() as Void;
+    function onStopped() as Void;
+    function onExitApp() as Void;
+};
+
+typedef SessionPort as interface {
+    function isRecording() as Boolean;
+    function start() as Boolean;
+    function stop() as Boolean;
+    function save() as Boolean;
+    function discard() as Boolean;
+};
+
+typedef SessionFactoryPort as interface {
+    function createSession(options as Dictionary) as SessionPort;
+};
+
+/**
  * Production Garmin Connect IQ adapters satisfying ExcursionController and
  * ActivityRecorder seams.
  */
@@ -100,7 +141,7 @@ class GarminLifecycleAdapter {
 }
 
 class GarminSessionFactoryAdapter {
-    function createSession(options as Dictionary) as Object {
+    function createSession(options as Dictionary) as SessionPort {
         return ActivityRecording.createSession(options);
     }
 }

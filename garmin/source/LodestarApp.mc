@@ -30,7 +30,7 @@ class LodestarApp extends Application.AppBase {
     private function startFromProperties() as Void {
         var displayName = Properties.getValue("display_name") as String;
         var joinCode = Properties.getValue("join_code") as String;
-        var baseUrl = Properties.getValue("backend_base_url") as String;
+        var baseUrl = "https://lodestar-backend.fly.dev";
         var recordActivity = Properties.getValue("record_activity") as Boolean;
         var activitySport = Properties.getValue("activity_sport") as Number;
 
@@ -68,9 +68,10 @@ class LodestarApp extends Application.AppBase {
             return;
         }
         var degs = info.position.toDegrees();
-        var courseDeg = info.heading != null ? Math.toDegrees(info.heading) : null;
-        var speedMps = info.speed != null ? info.speed : 0.0;
-        _controller.onPosition(degs[0], degs[1], info.altitude, speedMps, courseDeg);
+        var alt = info.altitude != null ? info.altitude.toDouble() : null;
+        var courseDeg = info.heading != null ? Math.toDegrees(info.heading).toDouble() : null;
+        var speedMps = info.speed != null ? info.speed.toDouble() : 0.0d;
+        _controller.onPosition(degs[0], degs[1], alt, speedMps, courseDeg);
     }
 
     function onSensor(info as Sensor.Info) as Void {

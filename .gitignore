@@ -38,6 +38,7 @@ local.properties
 
 # Watch build outputs & local packages
 garmin/bin/
+garmin/developer_key*
 zepp/node_modules/
 zepp/dist/
 *.deb

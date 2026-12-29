@@ -2,7 +2,6 @@
     <string id="AppName">Lodestar</string>
     <string id="SettingDisplayName">Display name</string>
     <string id="SettingJoinCode">Join code (blank = Create as Host)</string>
-    <string id="SettingBackendUrl">Backend base URL</string>
     <string id="SettingRecordActivity">Record local activity (off by default)</string>
     <string id="SettingActivitySport">Local activity sport</string>
     <string id="SportHiking">Hiking</string>

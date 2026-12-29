@@ -73,21 +73,22 @@ class FakeSession {
     var discardCount as Number = 0;
     var stopCount as Number = 0;
 
-    function start() as Void { recording = true; }
+    function start() as Boolean { recording = true; return true; }
     function isRecording() as Boolean { return recording; }
-    function stop() as Void {
+    function stop() as Boolean {
         recording = false;
         stopCount++;
+        return true;
     }
-    function save() as Void { saveCount++; }
-    function discard() as Void { discardCount++; }
+    function save() as Boolean { saveCount++; return true; }
+    function discard() as Boolean { discardCount++; return true; }
 }
 
 class FakeSessionFactory {
     var lastSession as FakeSession? = null;
     var lastOptions as Dictionary? = null;
 
-    function createSession(options as Dictionary) as Object {
+    function createSession(options as Dictionary) as SessionPort {
         lastOptions = options;
         lastSession = new FakeSession();
         return lastSession;
@@ -97,59 +98,59 @@ class FakeSessionFactory {
 (:test)
 function testNormalizeDisplayNameAndJoinCode(logger as Test.Logger) as Boolean {
     Test.assertEqual("Alex", LodestarCore.normalizeDisplayName("  Alex\t"));
-    Test.assertEqual(null, LodestarCore.normalizeDisplayName("   "));
-    Test.assertEqual(null, LodestarCore.normalizeDisplayName(""));
+    Test.assert(LodestarCore.normalizeDisplayName("   ") == null);
+    Test.assert(LodestarCore.normalizeDisplayName("") == null);
     Test.assertEqual("12345678901234567890123456789012", LodestarCore.normalizeDisplayName("12345678901234567890123456789012"));
-    Test.assertEqual(null, LodestarCore.normalizeDisplayName("123456789012345678901234567890123"));
+    Test.assert(LodestarCore.normalizeDisplayName("123456789012345678901234567890123") == null);
 
     Test.assertEqual("K7M01X", LodestarCore.normalizeJoinCode("k7m-olx"));
     Test.assertEqual("K7M-01X", LodestarCore.formatJoinCode("k7m-olx"));
-    Test.assertEqual(null, LodestarCore.normalizeJoinCode("ab-12"));
-    Test.assertEqual(null, LodestarCore.normalizeJoinCode("K7M9PU"));
+    Test.assert(LodestarCore.normalizeJoinCode("ab-12") == null);
+    Test.assert(LodestarCore.normalizeJoinCode("K7M9PU") == null);
     return true;
 }
 
 (:test)
 function testBearingDistanceLabelsAndUtc(logger as Test.Logger) as Boolean {
-    var b = LodestarCore.bearingDegrees(37.7749, -122.4194, 37.7759, -122.4194);
-    var d = LodestarCore.distanceMeters(37.7749, -122.4194, 37.7759, -122.4194);
-    Test.assert(b < 0.5 || b > 359.5);
-    Test.assert(d > 110.0 && d < 112.5);
-    Test.assertEqual("111 m", LodestarCore.formatDistance(111.19));
-    Test.assertEqual("112 m", LodestarCore.formatDistance(111.6));
-    Test.assertEqual("1.0 km", LodestarCore.formatDistance(1000.0));
-    Test.assertEqual("1.1 km", LodestarCore.formatDistance(1111.95));
-    Test.assertEqual("+25 m", LodestarCore.formatElevationDelta(25.0));
-    Test.assertEqual("-12 m", LodestarCore.formatElevationDelta(-12.0));
-    Test.assertEqual("-13 m", LodestarCore.formatElevationDelta(-12.6));
+    var b = LodestarCore.bearingDegrees(37.7749d, -122.4194d, 37.7759d, -122.4194d);
+    var d = LodestarCore.distanceMeters(37.7749d, -122.4194d, 37.7759d, -122.4194d);
+    Test.assert(b < 0.5d || b > 359.5d);
+    Test.assert(d > 110.0d && d < 112.5d);
+    Test.assertEqual("111 m", LodestarCore.formatDistance(111.19d));
+    Test.assertEqual("112 m", LodestarCore.formatDistance(111.6d));
+    Test.assertEqual("1.0 km", LodestarCore.formatDistance(1000.0d));
+    Test.assertEqual("1.1 km", LodestarCore.formatDistance(1111.95d));
+    Test.assertEqual("+25 m", LodestarCore.formatElevationDelta(25.0d));
+    Test.assertEqual("-12 m", LodestarCore.formatElevationDelta(-12.0d));
+    Test.assertEqual("-13 m", LodestarCore.formatElevationDelta(-12.6d));
 
-    Test.assertEqual(-90.0, LodestarCore.relativeBearingDegrees(0.0, 90.0));
-    Test.assertEqual(-20.0, LodestarCore.relativeBearingDegrees(350.0, 10.0));
-    Test.assertEqual(20.0, LodestarCore.relativeBearingDegrees(10.0, 350.0));
+    Test.assertEqual(-90.0d, LodestarCore.relativeBearingDegrees(0.0d, 90.0d));
+    Test.assertEqual(-20.0d, LodestarCore.relativeBearingDegrees(350.0d, 10.0d));
+    Test.assertEqual(20.0d, LodestarCore.relativeBearingDegrees(10.0d, 350.0d));
 
     Test.assertEqual("2026-12-23T10:00:00Z", LodestarCore.formatIso8601Utc(2026, 12, 23, 10, 0, 0));
     var epoch = LodestarCore.parseIso8601UtcEpochSeconds("2026-12-23T10:00:00Z");
     var earlier = LodestarCore.parseIso8601UtcEpochSeconds("2026-12-23T09:57:00Z");
     Test.assert(epoch != null && earlier != null);
     Test.assertEqual(180, epoch - earlier);
-    Test.assertEqual(null, LodestarCore.parseIso8601UtcEpochSeconds("not-a-date"));
+    Test.assert(LodestarCore.parseIso8601UtcEpochSeconds("not-a-date") == null);
     return true;
 }
 
 (:test)
 function testHybridHeadingStalenessAndAttachGate(logger as Test.Logger) as Boolean {
-    Test.assertEqual(120.0, LodestarCore.selectHybridHeadingDeg(120.0, 270.0, 1.38));
-    Test.assertEqual(270.0, LodestarCore.selectHybridHeadingDeg(120.0, 270.0, 1.39));
+    Test.assertEqual(120.0d, LodestarCore.selectHybridHeadingDeg(120.0d, 270.0d, 1.38d));
+    Test.assertEqual(270.0d, LodestarCore.selectHybridHeadingDeg(120.0d, 270.0d, 1.39d));
     Test.assertEqual(false, LodestarCore.isStale(59));
     Test.assertEqual(true, LodestarCore.isStale(60));
-    Test.assertEqual(null, LodestarCore.stalenessLabel(59));
+    Test.assert(LodestarCore.stalenessLabel(59) == null);
     Test.assertEqual("3m ago", LodestarCore.stalenessLabel(180));
     Test.assertEqual("1h ago", LodestarCore.stalenessLabel(3600));
 
-    var s0 = new LodestarCore.PositionSample(37.7749, -122.4194, 1000);
-    var sSmall = new LodestarCore.PositionSample(37.774905, -122.4194, 13000);
-    var sMove = new LodestarCore.PositionSample(37.775, -122.4194, 15000);
-    var sBeat = new LodestarCore.PositionSample(37.774905, -122.4194, 31000);
+    var s0 = new LodestarCore.PositionSample(37.7749d, -122.4194d, 1000);
+    var sSmall = new LodestarCore.PositionSample(37.774905d, -122.4194d, 13000);
+    var sMove = new LodestarCore.PositionSample(37.775d, -122.4194d, 15000);
+    var sBeat = new LodestarCore.PositionSample(37.774905d, -122.4194d, 31000);
     Test.assertEqual(true, LodestarCore.shouldAttachPosition(null, s0));
     Test.assertEqual(false, LodestarCore.shouldAttachPosition(s0, sSmall));
     Test.assertEqual(true, LodestarCore.shouldAttachPosition(s0, sMove));
@@ -225,7 +226,7 @@ function testControllerPublicFlowStalenessFocusLeaveAnd404(logger as Test.Logger
     clock.timerMs = 2000;
     clock.utcIso = "2026-12-23T10:00:00Z";
     clock.epochSeconds = LodestarCore.parseIso8601UtcEpochSeconds("2026-12-23T10:00:00Z") as Number;
-    ctrl.onPosition(37.7749, -122.4194, 100.0, 0.0, null);
+    ctrl.onPosition(37.7749d, -122.4194d, 100.0d, 0.0d, null);
     ctrl.syncNow();
     var syncPayload = transport.last()["payload"] as Dictionary;
     var sentPos = syncPayload["position"] as Dictionary;
@@ -321,7 +322,7 @@ function testControllerPublicFlowStalenessFocusLeaveAnd404(logger as Test.Logger
         "join_code" => "K7M9PX",
         "session_token" => "tok-3",
     });
-    ctrl3.onPosition(37.7749, -122.4194, 100.0, 0.0, null);
+    ctrl3.onPosition(37.7749d, -122.4194d, 100.0d, 0.0d, null);
     Test.assertEqual(true, ctrl3.needsExitPrompt());
     ctrl3.onAppStop();
     Test.assertEqual(1, factory.lastSession.saveCount);

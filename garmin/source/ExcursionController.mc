@@ -13,10 +13,10 @@ class ExcursionController {
     private var _displayName as String;
     private var _joinCodeSetting as String?;
     private var _recorder as ActivityRecorder;
-    private var _transport as Object;
-    private var _clock as Object;
-    private var _timer as Object;
-    private var _lifecycle as Object;
+    private var _transport as TransportPort;
+    private var _clock as ClockPort;
+    private var _timer as TimerPort;
+    private var _lifecycle as LifecyclePort;
 
     private var _excursionId as String? = null;
     private var _participantId as String? = null;
@@ -33,9 +33,9 @@ class ExcursionController {
     private var _selfLat as Double? = null;
     private var _selfLng as Double? = null;
     private var _selfAlt as Double? = null;
-    private var _selfSpeedMps as Double = 0.0;
+    private var _selfSpeedMps as Double = 0.0d;
     private var _gpsCourseDeg as Double? = null;
-    private var _magHeadingDeg as Double = 0.0;
+    private var _magHeadingDeg as Double = 0.0d;
     private var _lastSentSample as LodestarCore.PositionSample? = null;
 
     private var _focusedTargetId as String? = null;
@@ -47,10 +47,10 @@ class ExcursionController {
         displayName as String,
         joinCodeSetting as String?,
         recorder as ActivityRecorder,
-        transport as Object?,
-        clock as Object?,
-        timer as Object?,
-        lifecycle as Object?
+        transport as TransportPort?,
+        clock as ClockPort?,
+        timer as TimerPort?,
+        lifecycle as LifecyclePort?
     ) {
         _baseUrl = baseUrl;
         _displayName = displayName;

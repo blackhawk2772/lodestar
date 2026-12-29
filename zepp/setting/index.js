@@ -23,7 +23,7 @@ AppSettingsPage({
         TextInput({
           label: "Backend base URL",
           settingsKey: "backend_base_url",
-          placeholder: "https://lodestar.example.com",
+          placeholder: "https://lodestar-backend.fly.dev",
         }),
         Toggle({
           label: "Record local activity on watch (off by default)",

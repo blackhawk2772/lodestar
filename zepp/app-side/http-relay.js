@@ -1,6 +1,6 @@
 import { normalizeJoinCode } from "../shared/excursion-core.js";
 
-const DEFAULT_BASE_URL = "https://lodestar.example.com";
+const DEFAULT_BASE_URL = "https://lodestar-backend.fly.dev";
 const EXCURSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const REDACTED_KEYS = new Set([

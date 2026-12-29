@@ -22,7 +22,7 @@ subprojects {
                 targetSdk = 35
                 versionCode = 1
                 versionName = "0.1.0"
-                buildConfigField("String", "BACKEND_BASE_URL", "\"https://api.lodestar.invalid\"")
+                buildConfigField("String", "BACKEND_BASE_URL", "\"https://lodestar-backend.fly.dev\"")
             }
 
             val releaseStoreFile = System.getenv("LODESTAR_RELEASE_STORE_FILE")?.trim()?.takeIf { it.isNotEmpty() }
@@ -62,7 +62,7 @@ subprojects {
                     val rawUrl = (project.findProperty("backendBaseUrl") as String?)
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
-                        ?: "http://10.0.2.2:8080"
+                        ?: "https://lodestar-backend.fly.dev"
                     require(rawUrl.none { it.isISOControl() }) {
                         "Invalid -PbackendBaseUrl: must not contain control characters"
                     }

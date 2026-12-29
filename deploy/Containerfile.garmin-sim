@@ -1,6 +1,7 @@
 # Rootless Garmin Connect IQ SDK Manager + Simulator + Monkey C container for Lodestar.
 # Keeps Fedora/host OS clean (no host WebKitGTK/SDK/JDK installs needed).
 # Base image pinned by immutable SHA-256 digest (eclipse-temurin:17-jdk-noble).
+# Connect IQ SDK 9.3.1 simulator requires GLIBC_2.38, libwebkit2gtk-4.1-0, and libsoup-3.0-0 (Ubuntu 24.04).
 FROM docker.io/library/eclipse-temurin:17-jdk-noble@sha256:5f91a9572227f2c3a4bc660386ca2c07eb2d280eec1d5f395fa08f4d18c9712e
 
 ARG SDKMANAGER_ZIP=connectiq-sdk-manager-linux.zip
@@ -29,7 +30,10 @@ RUN apt-get update \
         libwebkit2gtk-4.1-0 \
         libx11-6 \
         libxext6 \
+        libxi6 \
         libxkbcommon0 \
+        libxrender1 \
+        libxtst6 \
         libxxf86vm1 \
         openssl \
         unzip \

@@ -31,8 +31,9 @@ Enable **Developer options → Wireless debugging** on your phone, then pair and
 # One-time wireless pairing (use IP:PORT and 6-digit code shown on phone)
 ./scripts/android-device.sh pair <PHONE_IP>:<PAIR_PORT> <PAIR_CODE>
 
-# Connect, forward device localhost:8080 -> host :8080, build debug APK with
-# -PbackendBaseUrl=http://127.0.0.1:8080, install, and launch Lodestar
+# Connect, build debug APK (defaults to -PbackendBaseUrl=https://lodestar-backend.fly.dev),
+# install, and launch Lodestar. Pass BACKEND_BASE_URL=http://127.0.0.1:8080 to target
+# the local containerized backend via adb reverse tcp:8080.
 ./scripts/android-device.sh deploy <PHONE_IP>:<CONNECT_PORT>
 ```
 
@@ -57,7 +58,7 @@ podman run --rm -it \
   docker.io/budtmo/docker-android:emulator_14.0@sha256:777bdf6b514d9fc143bc21d8c53f87de8418d93d8c89178c8d936460a43d636a
 ```
 
-Debug APKs default to `BACKEND_BASE_URL=http://10.0.2.2:8080` (the Android emulator's host loopback alias). Build and install into the emulator over ADB:
+Debug APKs default to `BACKEND_BASE_URL=https://lodestar-backend.fly.dev`. To target a local backend running on the host from the emulator, override `-PbackendBaseUrl` with `http://10.0.2.2:8080` (the Android emulator's host loopback alias):
 
 ```bash
 ./scripts/android-device.sh build http://10.0.2.2:8080
@@ -73,6 +74,8 @@ Debug APKs default to `BACKEND_BASE_URL=http://10.0.2.2:8080` (the Android emula
 
 ```bash
 ./scripts/sim-peer.sh --code K7M9PX --name "Trail Buddy" --lat 37.7749 --lng -122.4194 --radius-m 250
+# Or against the live Fly.io backend:
+./scripts/sim-peer.sh --base-url https://lodestar-backend.fly.dev --code K7M9PX --name "Trail Buddy" --lat 37.7749 --lng -122.4194 --radius-m 250
 ```
 
 The simulated **Participant** joins the **Excursion**, syncs over `POST /v1/excursions/{id}/sync`, and orbits around the given coordinates so you can watch the compass ring, bezel pips, and focus-lock arrow update live on a single device.
