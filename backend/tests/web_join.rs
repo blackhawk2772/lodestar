@@ -43,7 +43,8 @@ async fn post_json(
 
 #[tokio::test]
 async fn web_join_routes_serve_assets_with_strict_security_headers() {
-    let (app, metrics_app) = build_routers_with_config(ExcursionStore::new(), HttpConfig::default());
+    let (app, metrics_app) =
+        build_routers_with_config(ExcursionStore::new(), HttpConfig::default());
 
     for path in ["/", "/join", "/join/K7M9PX"] {
         let (status, headers, body) = get_resp(&app, path).await;
