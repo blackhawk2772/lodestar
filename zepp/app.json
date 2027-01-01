@@ -5,8 +5,8 @@
     "appName": "Lodestar",
     "appType": "app",
     "version": {
-      "code": 2,
-      "name": "1.2.0"
+      "code": 3,
+      "name": "1.2.1"
     },
     "icon": "icon.png",
     "vender": "Lodestar",
