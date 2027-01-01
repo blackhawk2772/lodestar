@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72">
+  <defs>
+    <clipPath id="round-clip">
+      <circle cx="54" cy="54" r="36" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#round-clip)">
+    <!-- Background (matches android ic_launcher_background.xml) -->
+    <path fill="#0F6B5B" d="M0,0h108v108h-108z" />
+    <path fill="#0B5447" d="M0,74L108,42L108,108L0,108Z" />
+    <!-- Outer compass ring (matches android ic_launcher_foreground.xml) -->
+    <circle cx="54" cy="54" r="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="2.8" />
+    <!-- North pointer (crimson) -->
+    <path fill="#E05242" d="M54,31L61,54L47,54Z" />
+    <!-- South pointer (light mint) -->
+    <path fill="#D2EEE7" d="M54,77L61,54L47,54Z" />
+    <!-- Center pivot -->
+    <circle cx="54" cy="54" r="3.5" fill="#0F6B5B" />
+  </g>
+</svg>
