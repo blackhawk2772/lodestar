@@ -25,6 +25,7 @@ import dev.lodestar.app.ui.theme.LodestarTheme
 import dev.lodestar.app.ui.theme.SharedPreferencesKeyValueStore
 import dev.lodestar.app.ui.theme.ThemePreferenceController
 import dev.lodestar.app.ui.theme.shouldUseDarkTheme
+import dev.lodestar.shared.InviteLink
 
 class MainActivity : ComponentActivity() {
     private val themePreferences by lazy {
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val stateHolder = ExcursionRuntime.stateHolder
+        handleJoinIntent(intent)
         setContent {
             val uiState by stateHolder.uiState.collectAsState()
             val isActive = uiState.activeExcursion != null
@@ -106,6 +108,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleJoinIntent(intent)
+    }
+
     override fun onStart() {
         super.onStart()
         ExcursionRuntime.stateHolder.onDevicePowerOrAppState(isBackgrounded = false)
@@ -136,14 +144,25 @@ class MainActivity : ComponentActivity() {
         clipboard.setPrimaryClip(ClipData.newPlainText("Lodestar Join Code", formattedCode))
     }
 
+    private fun handleJoinIntent(intent: Intent?) {
+        val code = InviteLink.extractJoinCodeFromUrl(intent?.dataString) ?: return
+        val stateHolder = ExcursionRuntime.stateHolder
+        if (stateHolder.uiState.value.activeExcursion == null) {
+            stateHolder.onSelectMode(EntryMode.JOIN)
+            stateHolder.onJoinCodeChange(code)
+        }
+    }
+
     private fun shareJoinCode(formattedCode: String) {
+        val message = runCatching {
+            InviteLink.buildShareMessage(BuildConfig.BACKEND_BASE_URL, formattedCode)
+        }.getOrElse {
+            "Join my Lodestar Excursion with code: $formattedCode"
+        }
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(
-                Intent.EXTRA_TEXT,
-                "Join my Lodestar Excursion with code: $formattedCode",
-            )
+            putExtra(Intent.EXTRA_TEXT, message)
         }
-        startActivity(Intent.createChooser(shareIntent, "Share Join Code"))
+        startActivity(Intent.createChooser(shareIntent, "Share Join Link"))
     }
 }

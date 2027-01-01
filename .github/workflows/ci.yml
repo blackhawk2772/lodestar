@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      force_deploy:
+        description: "Deploy backend even if active Excursions are in RAM"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -91,10 +98,10 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Run Python script unit tests
-        run: PYTHONPATH=scripts python3 -m unittest scripts/test_sim_peer.py scripts/test_export_daily_metrics.py
+        run: PYTHONPATH=scripts python3 -m unittest scripts/test_sim_peer.py scripts/test_export_daily_metrics.py scripts/test_check_deploy_safe.py
 
   watches:
-    name: Watches (Zepp OS tests, Garmin XML & scripts)
+    name: Watches & Web (Zepp OS, Web Join tests, Garmin XML & scripts)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -108,6 +115,11 @@ jobs:
       - name: Run Zepp OS pure-JS unit tests
         run: node --test zepp/test/*.test.js
 
+      - name: Run Web Join compass unit tests & syntax checks
+        run: |
+          node --test backend/web/test/*.test.js
+          node --check backend/web/core.js backend/web/app.js
+
       - name: Validate Garmin XML and watch simulator scripts
         run: |
           bash -n scripts/garmin-sim.sh scripts/zepp-sim.sh
@@ -116,8 +128,8 @@ jobs:
 
   deploy:
     name: Deploy Backend to Fly.io
-    needs: [backend, container]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, container, watches]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-fly-io
@@ -125,11 +137,27 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check deploy safety gate
+        id: gate
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_METRICS_TOKEN || secrets.FLY_API_TOKEN }}
+          FLY_ORG_SLUG: ${{ secrets.FLY_ORG_SLUG }}
+        run: |
+          PYTHONPATH=scripts python3 scripts/check_deploy_safe.py \
+            --event "${{ github.event_name }}" \
+            --before "${{ github.event.before }}" \
+            --sha "${{ github.sha }}" \
+            --force "${{ inputs.force_deploy }}"
 
       - name: Set up flyctl
+        if: steps.gate.outputs.should_deploy == 'true'
         uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
 
       - name: Deploy backend to Fly.io (single machine)
+        if: steps.gate.outputs.should_deploy == 'true'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: flyctl deploy . -c deploy/fly.toml --ha=false

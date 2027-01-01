@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0F172A" />
+    <meta name="description" content="Zero-account live compass pointing to friends during outdoor Excursions." />
+    <title>Lodestar — Live Group Compass</title>
+    <link rel="icon" type="image/svg+xml" href="/web/icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/web/styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <!-- Onboarding View -->
+      <section id="onboarding-view" class="view">
+        <header class="brand">
+          <img src="/web/icon.svg" alt="Lodestar" class="brand-icon" width="72" height="72" />
+          <h1>Lodestar</h1>
+          <p class="brand-subtitle">No account &middot; RAM-only &middot; Locations vanish when your Excursion ends</p>
+        </header>
+
+        <form id="onboarding-form" class="card" autocomplete="off">
+          <div class="segmented" role="tablist" aria-label="Mode">
+            <button type="button" id="mode-join" class="seg-btn active" role="tab" aria-selected="true">Join Excursion</button>
+            <button type="button" id="mode-start" class="seg-btn" role="tab" aria-selected="false">Start Excursion</button>
+          </div>
+
+          <div class="field">
+            <label for="display-name">Display name</label>
+            <input id="display-name" name="display_name" type="text" maxlength="32" placeholder="e.g. Alex" required />
+          </div>
+
+          <div class="field" id="join-code-field">
+            <label for="join-code">Join code</label>
+            <input id="join-code" name="join_code" type="text" maxlength="7" inputmode="text" autocapitalize="characters" placeholder="K7M-9PX" class="code-input" />
+          </div>
+
+          <div id="onboarding-error" class="banner banner-error hidden" role="alert"></div>
+
+          <button type="submit" id="submit-btn" class="btn btn-primary">Join Excursion</button>
+        </form>
+
+        <footer class="onboarding-footer">
+          <p>Works directly in Safari &amp; Chrome with zero install.</p>
+          <p>Want screen-off GPS tracking? Native apps available for Android, Wear OS, Garmin &amp; Amazfit.</p>
+        </footer>
+      </section>
+
+      <!-- Active Compass View -->
+      <section id="compass-view" class="view hidden" aria-live="polite">
+        <header class="top-bar">
+          <div class="code-pill">
+            <span id="active-join-code" class="code-text">---</span>
+            <button type="button" id="share-btn" class="btn btn-secondary btn-sm">Share Link</button>
+          </div>
+          <div class="top-actions">
+            <button type="button" id="pause-btn" class="btn btn-secondary btn-sm">Pause</button>
+            <button type="button" id="leave-btn" class="btn btn-danger btn-sm">Leave</button>
+          </div>
+        </header>
+
+        <div id="compass-permission-banner" class="banner banner-warn hidden">
+          <span>Enable compass sensors for live directional pointing.</span>
+          <button type="button" id="enable-compass-btn" class="btn btn-warn btn-sm">Enable</button>
+        </div>
+
+        <div id="paused-banner" class="banner banner-warn hidden">
+          <span>Sharing paused &mdash; peer Positions are hidden until you resume.</span>
+        </div>
+
+        <div id="compass-error" class="banner banner-error hidden" role="alert"></div>
+
+        <div class="compass-stage">
+          <svg id="compass-svg" viewBox="0 0 300 300" class="compass-svg" role="img" aria-label="Compass pointing toward focused Target">
+            <circle cx="150" cy="150" r="136" class="compass-outer" />
+            <circle cx="150" cy="150" r="102" class="compass-inner" />
+            <g id="cardinal-ring" transform="rotate(0 150 150)">
+              <text x="150" y="34" class="cardinal cardinal-n">N</text>
+              <text x="266" y="150" class="cardinal">E</text>
+              <text x="150" y="266" class="cardinal">S</text>
+              <text x="34" y="150" class="cardinal">W</text>
+            </g>
+            <g id="target-pips"></g>
+            <g id="arrow-group" transform="rotate(0 150 150)">
+              <path id="compass-arrow" d="M150,62 L198,200 L150,170 L102,200 Z" class="arrow-path dimmed" />
+            </g>
+          </svg>
+          <div id="heading-source-pill" class="heading-pill">Waiting for compass&hellip;</div>
+        </div>
+
+        <article class="card target-hud">
+          <div class="hud-header">
+            <span id="target-name" class="hud-name">Waiting for peers&hellip;</span>
+            <span id="target-status" class="status-badge offline">Waiting</span>
+          </div>
+          <div class="hud-metrics">
+            <div class="hud-metric">
+              <span class="metric-label">Distance</span>
+              <span id="target-distance" class="metric-primary">&mdash;</span>
+            </div>
+            <div class="hud-metric">
+              <span class="metric-label">Elevation</span>
+              <span id="target-elevation" class="metric-secondary">&mdash;</span>
+            </div>
+            <div class="hud-metric">
+              <span class="metric-label">Your GPS</span>
+              <span id="gps-accuracy" class="metric-secondary">&mdash;</span>
+            </div>
+          </div>
+        </article>
+
+        <section class="card">
+          <div class="section-header">
+            <h2>Participants</h2>
+            <span id="participant-count" class="tag tag-muted">0</span>
+          </div>
+          <ul id="participant-list" class="participant-list"></ul>
+        </section>
+
+        <details id="host-controls" class="card host-details hidden">
+          <summary>Host Controls</summary>
+          <div class="host-actions">
+            <button type="button" id="rotate-code-btn" class="btn btn-secondary btn-sm">Rotate Code</button>
+            <button type="button" id="extend-btn" class="btn btn-secondary btn-sm">Extend +24h</button>
+            <button type="button" id="end-request-btn" class="btn btn-danger btn-sm">End Excursion</button>
+          </div>
+          <div id="confirm-end-row" class="confirm-end hidden">
+            <span>End for all Participants?</span>
+            <button type="button" id="end-confirm-btn" class="btn btn-danger btn-sm">Confirm End</button>
+            <button type="button" id="end-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+          </div>
+        </details>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+    <script type="module" src="/web/app.js"></script>
+  </body>
+</html>

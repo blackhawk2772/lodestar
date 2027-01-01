@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72">
+  <defs>
+    <clipPath id="round-clip">
+      <circle cx="54" cy="54" r="36" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#round-clip)">
+    <!-- Background (midnight navy) -->
+    <path fill="#0F172A" d="M0,0h108v108h-108z" />
+    <!-- Sky-blue navigation chevron -->
+    <path fill="#38BDF8" d="M54,31L75,73L66.5,73L54,59.5L41.5,73L33,73Z" />
+  </g>
+</svg>

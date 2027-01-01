@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::domain::{DomainError, ExcursionStore, RateLimitKey, SyncInput};
 use crate::metrics::{Metrics, PROMETHEUS_CONTENT_TYPE};
+use crate::web;
 
 #[derive(Debug, Clone, Default)]
 pub struct HttpConfig {
@@ -118,6 +119,14 @@ pub fn build_routers_with_config(store: ExcursionStore, config: HttpConfig) -> (
         metrics: Metrics::new(),
     };
     let public_router = Router::new()
+        .route("/", get(web::index))
+        .route("/join", get(web::index))
+        .route("/join/{code}", get(web::index))
+        .route("/web/styles.css", get(web::styles))
+        .route("/web/core.js", get(web::core_js))
+        .route("/web/app.js", get(web::app_js))
+        .route("/web/icon.svg", get(web::icon_svg))
+        .route("/manifest.webmanifest", get(web::manifest))
         .route("/healthz", get(healthz))
         .route("/v1/excursions", post(create_excursion))
         .route("/v1/excursions/join", post(join_excursion))

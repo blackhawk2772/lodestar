@@ -1,6 +1,7 @@
 mod domain;
 mod http;
 mod metrics;
+mod web;
 
 pub use domain::{
     Clock, CreatedExcursion, DomainError, ExcursionStore, JoinedExcursion, PositionInput,

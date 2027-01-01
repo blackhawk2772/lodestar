@@ -1,0 +1,17 @@
+{
+  "name": "Lodestar",
+  "short_name": "Lodestar",
+  "description": "Zero-account live compass pointing to friends during outdoor Excursions.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#0F172A",
+  "icons": [
+    {
+      "src": "/web/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
