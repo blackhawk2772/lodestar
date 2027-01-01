@@ -233,8 +233,9 @@ function testControllerPublicFlowStalenessFocusLeaveAnd404(logger as Test.Logger
         "session_token" => "tok-1",
     });
     Test.assertEqual(true, timer.running);
-    Test.assertEqual(12000, timer.lastIntervalMs);
+    Test.assertEqual(5000, timer.lastIntervalMs);
     Test.assertEqual(true, recorder.isRecording());
+    transport.respondLast(200, { "revision" => 1, "unchanged" => true });
 
     // Position update + real UTC recorded_at
     clock.timerMs = 2000;
@@ -278,9 +279,9 @@ function testControllerPublicFlowStalenessFocusLeaveAnd404(logger as Test.Logger
 
     // Background cadence switch
     ctrl.setBackgrounded(true);
-    Test.assertEqual(45000, timer.lastIntervalMs);
+    Test.assertEqual(30000, timer.lastIntervalMs);
     ctrl.setBackgrounded(false);
-    Test.assertEqual(12000, timer.lastIntervalMs);
+    Test.assertEqual(5000, timer.lastIntervalMs);
 
     // Reciprocity pause hides targets and never pauses local recording
     ctrl.togglePause();
@@ -368,6 +369,7 @@ function testGarminHeadingNormalizationRetryOnFailureAndFallbackHeading(logger a
         "join_code" => "K7M9PX",
         "session_token" => "tok-h",
     });
+    transport.respondLast(200, { "revision" => 1, "unchanged" => true });
 
     // 1. Negative GPS course (-90° West) normalizes to 270° in sync payload.
     clock.timerMs = 2000;
@@ -425,6 +427,7 @@ function testGarminHeadingNormalizationRetryOnFailureAndFallbackHeading(logger a
     Test.assert(relMag > 89.0d && relMag < 91.0d);
 
     // Passing null courseDeg clears stale _gpsCourseDeg so next sync omits heading_deg.
+    transport.respondLast(200, { "revision" => 2, "unchanged" => true });
     clock.timerMs = 40000;
     ctrl.onPosition(37.7749d, -122.4194d, 100.0d, 5.0d, null);
     ctrl.syncNow();
@@ -478,6 +481,7 @@ function testGarminDoublePrecisionQualityGateAndTeleportFilter(logger as Test.Lo
         "join_code" => "K7M9PX",
         "session_token" => "tok-q",
     });
+    transport.respondLast(200, { "revision" => 1, "unchanged" => true });
 
     // Cold-start QUALITY_POOR is accepted.
     clock.timerMs = 1000;
@@ -512,5 +516,55 @@ function testGarminDoublePrecisionQualityGateAndTeleportFilter(logger as Test.Lo
     ctrl.syncNow();
     var posEscaped = (transport.last()["payload"] as Dictionary)["position"] as Dictionary;
     Test.assertEqual(37.7794d, posEscaped["lat"]);
+    return true;
+}
+
+(:test)
+function testGarminInFlightGuardAndQueuedPauseSync(logger as Test.Logger) as Boolean {
+    var transport = new FakeTransport();
+    var clock = new FakeClock();
+    var timer = new FakeTimer();
+    var lifecycle = new FakeLifecycle();
+    var factory = new FakeSessionFactory();
+
+    var ctrl = new ExcursionController(
+        "http://127.0.0.1:8080",
+        "Alex",
+        "",
+        new ActivityRecorder(false, 0, factory),
+        transport,
+        clock,
+        timer,
+        lifecycle
+    );
+    ctrl.start();
+    transport.respondLast(201, {
+        "excursion_id" => "exc-guard",
+        "participant_id" => "p-self",
+        "join_code" => "K7M9PX",
+        "session_token" => "tok-g",
+    });
+    // Initial sync is now in flight (request index 1).
+    var countAfterCreate = transport.requests.size();
+    Test.assertEqual(2, countAfterCreate);
+
+    // Poll tick while in flight must NOT launch an overlapping request.
+    ctrl.onPollTick();
+    Test.assertEqual(2, transport.requests.size());
+
+    // Toggling pause while in flight queues a single follow-up sync.
+    ctrl.togglePause();
+    Test.assertEqual(2, transport.requests.size());
+
+    // Completing the in-flight sync immediately flushes the queued pause sync.
+    transport.respondLast(200, { "revision" => 1, "unchanged" => true });
+    Test.assertEqual(3, transport.requests.size());
+    var queuedPayload = transport.last()["payload"] as Dictionary;
+    Test.assertEqual(true, queuedPayload["is_paused"]);
+
+    // Once that completes, subsequent poll ticks send normally.
+    transport.respondLast(200, { "revision" => 2, "unchanged" => true });
+    ctrl.onPollTick();
+    Test.assertEqual(4, transport.requests.size());
     return true;
 }

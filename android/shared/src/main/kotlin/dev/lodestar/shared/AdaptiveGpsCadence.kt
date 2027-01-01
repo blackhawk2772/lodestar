@@ -2,7 +2,8 @@ package dev.lodestar.shared
 
 enum class CadenceMode {
     MOVING_ACTIVE,
-    STATIONARY_OR_BACKGROUND,
+    STATIONARY_FOREGROUND,
+    BACKGROUND,
     LOW_BATTERY,
 }
 
@@ -21,7 +22,8 @@ data class CadenceDeviceState(
 /**
  * Enforces battery-aware adaptive GPS cadence and displacement/heartbeat filtering:
  * - Moving + active: 3–5s interval (4s default) with >= 3m displacement filter + 30s heartbeat.
- * - Stationary or backgrounded: 15–30s interval (20s default).
+ * - Stationary + foreground: 10s interval.
+ * - Backgrounded: 20s interval.
  * - Low-battery mode: 60s interval.
  */
 class AdaptiveGpsCadence(
@@ -29,7 +31,8 @@ class AdaptiveGpsCadence(
     private val movingRequestIntervalMs: Long = 4_000L,
     private val movingMinDisplacementMeters: Double = 3.0,
     private val movingHeartbeatMs: Long = 30_000L,
-    private val stationaryOrBackgroundIntervalMs: Long = 20_000L,
+    private val stationaryForegroundIntervalMs: Long = 10_000L,
+    private val backgroundIntervalMs: Long = 20_000L,
     private val lowBatteryIntervalMs: Long = 60_000L,
 ) {
     private var lastPublishedPosition: GeoPoint? = null
@@ -41,9 +44,14 @@ class AdaptiveGpsCadence(
             minIntervalMs = lowBatteryIntervalMs,
             minDistanceMeters = 0f,
         )
-        !state.isMoving || state.isBackgrounded -> GpsRequestProfile(
-            mode = CadenceMode.STATIONARY_OR_BACKGROUND,
-            minIntervalMs = stationaryOrBackgroundIntervalMs,
+        state.isBackgrounded -> GpsRequestProfile(
+            mode = CadenceMode.BACKGROUND,
+            minIntervalMs = backgroundIntervalMs,
+            minDistanceMeters = 0f,
+        )
+        !state.isMoving -> GpsRequestProfile(
+            mode = CadenceMode.STATIONARY_FOREGROUND,
+            minIntervalMs = stationaryForegroundIntervalMs,
             minDistanceMeters = 0f,
         )
         else -> GpsRequestProfile(
@@ -67,7 +75,8 @@ class AdaptiveGpsCadence(
         val elapsed = (elapsedRealtimeMs - lastPublishedElapsedMs).coerceAtLeast(0L)
         val shouldEmit = when (currentProfile(state).mode) {
             CadenceMode.LOW_BATTERY -> elapsed >= lowBatteryIntervalMs
-            CadenceMode.STATIONARY_OR_BACKGROUND -> elapsed >= stationaryOrBackgroundIntervalMs
+            CadenceMode.BACKGROUND -> elapsed >= backgroundIntervalMs
+            CadenceMode.STATIONARY_FOREGROUND -> elapsed >= stationaryForegroundIntervalMs
             CadenceMode.MOVING_ACTIVE -> {
                 if (elapsed >= movingHeartbeatMs) {
                     true

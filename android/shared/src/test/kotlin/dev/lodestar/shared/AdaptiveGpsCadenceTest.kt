@@ -26,14 +26,14 @@ class AdaptiveGpsCadenceTest {
         val stationary = cadence.currentProfile(
             CadenceDeviceState(isMoving = false, isBackgrounded = false, isLowBattery = false),
         )
-        assertEquals(CadenceMode.STATIONARY_OR_BACKGROUND, stationary.mode)
-        assertTrue(stationary.minIntervalMs in 15_000L..30_000L)
+        assertEquals(CadenceMode.STATIONARY_FOREGROUND, stationary.mode)
+        assertEquals(10_000L, stationary.minIntervalMs)
 
         val backgrounded = cadence.currentProfile(
             CadenceDeviceState(isMoving = true, isBackgrounded = true, isLowBattery = false),
         )
-        assertEquals(CadenceMode.STATIONARY_OR_BACKGROUND, backgrounded.mode)
-        assertTrue(backgrounded.minIntervalMs in 15_000L..30_000L)
+        assertEquals(CadenceMode.BACKGROUND, backgrounded.mode)
+        assertEquals(20_000L, backgrounded.minIntervalMs)
 
         val lowBattery = cadence.currentProfile(
             CadenceDeviceState(isMoving = true, isBackgrounded = false, isLowBattery = true),
@@ -70,21 +70,26 @@ class AdaptiveGpsCadenceTest {
     fun stationaryBackgroundAndLowBatteryEnforceSlowerCadenceIntervals() {
         val cadence = AdaptiveGpsCadence()
         val stationary = CadenceDeviceState(isMoving = false, isBackgrounded = false, isLowBattery = false)
+        val backgrounded = CadenceDeviceState(isMoving = false, isBackgrounded = true, isLowBattery = false)
         val lowBattery = CadenceDeviceState(isMoving = true, isBackgrounded = false, isLowBattery = true)
 
         assertTrue(cadence.shouldPublish(origin, elapsedRealtimeMs = 0L, state = stationary))
-        // 10s later -> suppressed in stationary/background mode (15-30s)
-        assertFalse(cadence.shouldPublish(realMove, elapsedRealtimeMs = 10_000L, state = stationary))
-        // 20s later -> published
-        assertTrue(cadence.shouldPublish(realMove, elapsedRealtimeMs = 20_000L, state = stationary))
+        // 9s later -> suppressed in foreground stationary mode (10s)
+        assertFalse(cadence.shouldPublish(realMove, elapsedRealtimeMs = 9_000L, state = stationary))
+        // 10s later -> published
+        assertTrue(cadence.shouldPublish(realMove, elapsedRealtimeMs = 10_000L, state = stationary))
+
+        // Background mode requires 20s between updates
+        assertFalse(cadence.shouldPublish(origin, elapsedRealtimeMs = 29_000L, state = backgrounded))
+        assertTrue(cadence.shouldPublish(origin, elapsedRealtimeMs = 30_000L, state = backgrounded))
 
         // Low battery requires 60s between updates
-        assertFalse(cadence.shouldPublish(origin, elapsedRealtimeMs = 79_000L, state = lowBattery))
-        assertTrue(cadence.shouldPublish(origin, elapsedRealtimeMs = 80_000L, state = lowBattery))
+        assertFalse(cadence.shouldPublish(origin, elapsedRealtimeMs = 89_000L, state = lowBattery))
+        assertTrue(cadence.shouldPublish(origin, elapsedRealtimeMs = 90_000L, state = lowBattery))
 
         // Reset clears prior publish history so the next Position publishes immediately
         cadence.reset()
-        assertTrue(cadence.shouldPublish(origin, elapsedRealtimeMs = 81_000L, state = lowBattery))
+        assertTrue(cadence.shouldPublish(origin, elapsedRealtimeMs = 91_000L, state = lowBattery))
     }
 
     @Test

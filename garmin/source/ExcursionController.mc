@@ -46,6 +46,8 @@ class ExcursionController {
     private var _focusedTargetId as String? = null;
     private var _hasExplicitFocus as Boolean = false;
     private var _isBackgrounded as Boolean = false;
+    private var _syncInFlight as Boolean = false;
+    private var _syncQueued as Boolean = false;
 
     function initialize(
         baseUrl as String,
@@ -202,7 +204,11 @@ class ExcursionController {
             _hasExplicitFocus = false;
         }
         _lifecycle.requestUpdate();
-        syncNow();
+        if (_syncInFlight) {
+            _syncQueued = true;
+        } else {
+            syncNow();
+        }
     }
 
     function selectTarget(targetId as String) as Void {
@@ -380,9 +386,10 @@ class ExcursionController {
     }
 
     function syncNow() as Void {
-        if (_excursionId == null || _sessionToken == null) {
+        if (_excursionId == null || _sessionToken == null || _syncInFlight) {
             return;
         }
+        _syncInFlight = true;
         var payload = {
             "v" => 1,
             "is_paused" => _isPaused,
@@ -419,6 +426,7 @@ class ExcursionController {
     }
 
     function onSyncResponse(responseCode as Number, data as Dictionary?) as Void {
+        _syncInFlight = false;
         if (responseCode == 404) {
             stopPolling();
             _lifecycle.onStopped();
@@ -448,6 +456,7 @@ class ExcursionController {
         _revision = data["revision"] as Number;
         if (data["unchanged"] == true) {
             _lifecycle.requestUpdate();
+            flushQueuedSync();
             return;
         }
         if (data["join_code"] != null) {
@@ -476,6 +485,14 @@ class ExcursionController {
         }
         _statusText = "";
         _lifecycle.requestUpdate();
+        flushQueuedSync();
+    }
+
+    private function flushQueuedSync() as Void {
+        if (_syncQueued && _excursionId != null && !_excursionEnded) {
+            _syncQueued = false;
+            syncNow();
+        }
     }
 
     function scheduleNextPoll() as Void {
@@ -519,5 +536,7 @@ class ExcursionController {
         _lastGoodQualityMs = null;
         _lastAcceptedPosMs = null;
         _consecutiveTeleportRejections = 0;
+        _syncInFlight = false;
+        _syncQueued = false;
     }
 }

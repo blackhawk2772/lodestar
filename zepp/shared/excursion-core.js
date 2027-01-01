@@ -265,8 +265,8 @@ export function createPositionFilter({
 }
 
 export function createWatchCadence({
-  activeIntervalMs = 12000,
-  backgroundIntervalMs = 45000,
+  activeIntervalMs = 5000,
+  backgroundIntervalMs = 30000,
   minDisplacementMeters = 3.0,
   heartbeatMs = 30000,
 } = {}) {

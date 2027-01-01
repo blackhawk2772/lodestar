@@ -503,7 +503,8 @@ class ExcursionControllerTest {
         assertEquals(CadenceMode.MOVING_ACTIVE, controller.state.value.gpsRequestProfile.mode)
 
         controller.onDevicePowerOrAppState(isBackgrounded = true)
-        assertEquals(CadenceMode.STATIONARY_OR_BACKGROUND, controller.state.value.gpsRequestProfile.mode)
+        assertEquals(CadenceMode.BACKGROUND, controller.state.value.gpsRequestProfile.mode)
+        assertEquals(20_000L, controller.state.value.gpsRequestProfile.minIntervalMs)
 
         controller.onDevicePowerOrAppState(isLowBattery = true)
         assertEquals(CadenceMode.LOW_BATTERY, controller.state.value.gpsRequestProfile.mode)
@@ -519,7 +520,8 @@ class ExcursionControllerTest {
                 elapsedRealtimeMs = 1_000L,
             ),
         )
-        assertEquals(CadenceMode.STATIONARY_OR_BACKGROUND, controller.state.value.gpsRequestProfile.mode)
+        assertEquals(CadenceMode.STATIONARY_FOREGROUND, controller.state.value.gpsRequestProfile.mode)
+        assertEquals(10_000L, controller.state.value.gpsRequestProfile.minIntervalMs)
         controller.dispose()
     }
 

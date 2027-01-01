@@ -144,13 +144,13 @@ function createTestHarness({ settings, syncHandler } = {}) {
 }
 
 describe("createZeppAppController (ports & adapters)", () => {
-  it("onboards CREATE (Host), starts sensors only, polls 12s/45s, and wires Position + heading", async () => {
+  it("onboards CREATE (Host), starts sensors only, polls 5s/30s, and wires Position + heading", async () => {
     const h = createTestHarness();
     await h.controller.start();
 
     assert.equal(h.sensors.started, true);
     assert.equal(h.workout.started.length, 0);
-    assert.equal(h.timer.scheduled.at(-1).ms, 12000);
+    assert.equal(h.timer.scheduled.at(-1).ms, 5000);
     assert.equal(h.controller.getState().view.isSelfHost, true);
     assert.equal(h.controller.getState().view.targets.length, 1);
 
@@ -164,9 +164,9 @@ describe("createZeppAppController (ports & adapters)", () => {
 
     // Background cadence switch
     h.controller.setBackgrounded(true);
-    assert.equal(h.timer.scheduled.at(-1).ms, 45000);
+    assert.equal(h.timer.scheduled.at(-1).ms, 30000);
     h.controller.setBackgrounded(false);
-    assert.equal(h.timer.scheduled.at(-1).ms, 12000);
+    assert.equal(h.timer.scheduled.at(-1).ms, 5000);
   });
 
   it("handles opt-in workout recording, single pause model, manual exit prompt, and save/resume/discard", async () => {

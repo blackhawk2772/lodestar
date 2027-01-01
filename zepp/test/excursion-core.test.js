@@ -93,10 +93,10 @@ describe("Slice 1: pure geospatial, join-code, heading, staleness, and cadence",
     }
   });
 
-  it("enforces adaptive 10-15s active / 30-60s dimmed cadence and >=3m / 30s heartbeat gate", () => {
+  it("enforces adaptive 5s active / 30s dimmed cadence and >=3m / 30s heartbeat gate", () => {
     const cadence = createWatchCadence();
-    assert.equal(cadence.getIntervalMs(false), 12000);
-    assert.equal(cadence.getIntervalMs(true), 45000);
+    assert.equal(cadence.getIntervalMs(false), 5000);
+    assert.equal(cadence.getIntervalMs(true), 30000);
 
     const origin = { lat: 37.7749, lng: -122.4194 };
     assert.equal(cadence.shouldAttachPosition(origin, 1000), true);
@@ -255,11 +255,11 @@ describe("Slice 2: excursion engine onboarding, sync reducer, reciprocity, focus
       participant_id: "p-1",
       session_token: "tok-1",
     });
-    assert.equal(engine.getPollIntervalMs(), 12000);
+    assert.equal(engine.getPollIntervalMs(), 5000);
     engine.setBackgrounded(true);
-    assert.equal(engine.getPollIntervalMs(), 45000);
+    assert.equal(engine.getPollIntervalMs(), 30000);
     engine.setBackgrounded(false);
-    assert.equal(engine.getPollIntervalMs(), 12000);
+    assert.equal(engine.getPollIntervalMs(), 5000);
 
     engine.applySyncError({ status: 401, error: "unauthorized" });
     let view = engine.getViewState();
