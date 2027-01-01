@@ -154,6 +154,49 @@ class ExportDailyMetricsTest(unittest.TestCase):
         self.assertEqual(captured["key"], b"FAKE-KEY")
         self.assertEqual(captured["payload"], f"{parts[0]}.{parts[1]}".encode("ascii"))
 
+    def test_build_fly_auth_header_preserves_flyv1_and_bearer_prefixes(self) -> None:
+        self.assertEqual(
+            mod.build_fly_auth_header("FlyV1 fm2_abc123"),
+            "FlyV1 fm2_abc123",
+        )
+        self.assertEqual(
+            mod.build_fly_auth_header("  Bearer fo1_xyz789  "),
+            "Bearer fo1_xyz789",
+        )
+        self.assertEqual(
+            mod.build_fly_auth_header("fm2_rawtoken"),
+            "Bearer fm2_rawtoken",
+        )
+
+    def test_format_step_summary_renders_status_and_kpis_without_secrets(self) -> None:
+        row = [
+            "2026-12-31",
+            12,
+            12,
+            29,
+            41,
+            5,
+            4,
+            2,
+            3,
+            8,
+            45.5,
+            4,
+            14,
+            1850,
+            75.0,
+            "ES:420, DE:115",
+        ]
+        summary_appended = mod.format_step_summary("2026-12-31", row, appended=True)
+        self.assertIn("### Lodestar Daily Metrics — 2026-12-31", summary_appended)
+        self.assertIn("| Status | Appended |", summary_appended)
+        self.assertIn("| Excursions Created | 12 |", summary_appended)
+        self.assertIn("| Total Participants | 41 |", summary_appended)
+        self.assertIn("| Sync Unchanged % | 75.0% |", summary_appended)
+
+        summary_skipped = mod.format_step_summary("2026-12-31", row, appended=False)
+        self.assertIn("| Status | Skipped (already recorded) |", summary_skipped)
+
 
 if __name__ == "__main__":
     unittest.main()

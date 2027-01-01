@@ -113,6 +113,13 @@ def exchange_access_token(service_account: dict[str, Any]) -> str:
     return str(body["access_token"])
 
 
+def build_fly_auth_header(token: str) -> str:
+    cleaned = token.strip()
+    if cleaned.startswith("FlyV1 ") or cleaned.startswith("Bearer "):
+        return cleaned
+    return f"Bearer {cleaned}"
+
+
 def query_fly_prometheus(
     org_slug: str,
     fly_token: str,
@@ -123,10 +130,22 @@ def query_fly_prometheus(
     url = f"https://api.fly.io/prometheus/{urllib.parse.quote(org_slug, safe='')}/api/v1/query?{params}"
     req = urllib.request.Request(
         url,
-        headers={"Authorization": f"Bearer {fly_token}"},
+        headers={"Authorization": build_fly_auth_header(fly_token)},
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            hint = (
+                "Check FLY_ORG_SLUG and ensure FLY_METRICS_TOKEN (or FLY_API_TOKEN) "
+                "is a read-only org token with Prometheus query access."
+            )
+        elif exc.code == 404:
+            hint = "Check FLY_ORG_SLUG (usually 'personal' or the slug from fly.io/dashboard/<org>)."
+        else:
+            hint = "Check Fly.io Prometheus API availability and retry."
+        raise RuntimeError(f"Fly.io Prometheus HTTP {exc.code}: {hint}") from None
     if payload.get("status") != "success":
         raise RuntimeError(f"Prometheus query failed: {promql}")
     return list(payload.get("data", {}).get("result", []))
@@ -295,8 +314,20 @@ def fetch_existing_dates(spreadsheet_id: str, access_token: str) -> set[str]:
         url,
         headers={"Authorization": f"Bearer {access_token}"},
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            hint = (
+                "Share the spreadsheet as Editor with the service account client_email "
+                "and verify Google Sheets API is enabled in your GCP project."
+            )
+        elif exc.code == 404:
+            hint = "Check METRICS_SPREADSHEET_ID and verify the 'Daily' tab exists."
+        else:
+            hint = "Verify Google Sheets API access and retry."
+        raise RuntimeError(f"Google Sheets read HTTP {exc.code}: {hint}") from None
     dates: set[str] = set()
     for row in payload.get("values", []):
         if row and str(row[0]).strip():
@@ -323,8 +354,44 @@ def append_row_to_sheet(spreadsheet_id: str, access_token: str, row: list[Any]) 
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            hint = (
+                "Share the spreadsheet as Editor with the service account client_email "
+                "and verify Google Sheets API is enabled in your GCP project."
+            )
+        elif exc.code == 404:
+            hint = "Check METRICS_SPREADSHEET_ID and verify the 'Daily' tab exists."
+        else:
+            hint = "Verify Google Sheets API access and retry."
+        raise RuntimeError(f"Google Sheets append HTTP {exc.code}: {hint}") from None
+
+
+def format_step_summary(date_utc: str, row: list[Any], appended: bool) -> str:
+    mapped = dict(zip(DAILY_HEADERS, row))
+    status = "Appended" if appended else "Skipped (already recorded)"
+    return (
+        f"### Lodestar Daily Metrics — {date_utc}\n\n"
+        f"| Field | Value |\n"
+        f"| --- | --- |\n"
+        f"| Status | {status} |\n"
+        f"| Excursions Created | {mapped['excursions_created']} |\n"
+        f"| Total Participants | {mapped['total_participants']} |\n"
+        f"| Peak Active Excursions | {mapped['peak_active_excursions']} |\n"
+        f"| Peak Active Participants | {mapped['peak_active_participants']} |\n"
+        f"| Sync Unchanged % | {mapped['sync_unchanged_pct']}% |\n"
+    )
+
+
+def write_step_summary(markdown: str) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not summary_path:
+        return
+    with open(summary_path, "a", encoding="utf-8") as fh:
+        fh.write(markdown + "\n")
 
 
 def append_daily_row_idempotent(
@@ -379,25 +446,41 @@ def main(argv: list[str] | None = None) -> int:
     fly_token = os.environ["FLY_API_TOKEN"].strip()
     org_slug = os.environ["FLY_ORG_SLUG"].strip()
 
-    row = build_daily_row(
-        date_utc,
-        lambda q: query_fly_prometheus(org_slug, fly_token, q, eval_epoch),
-    )
+    try:
+        row = build_daily_row(
+            date_utc,
+            lambda q: query_fly_prometheus(org_slug, fly_token, q, eval_epoch),
+        )
 
-    if args.dry_run:
-        print(json.dumps(dict(zip(DAILY_HEADERS, row)), indent=2))
-        return 0
+        if args.dry_run:
+            print(json.dumps(dict(zip(DAILY_HEADERS, row)), indent=2))
+            return 0
 
-    spreadsheet_id = os.environ["METRICS_SPREADSHEET_ID"].strip()
-    service_account = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
-    access_token = exchange_access_token(service_account)
+        spreadsheet_id = os.environ["METRICS_SPREADSHEET_ID"].strip()
+        try:
+            service_account = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
+        except json.JSONDecodeError:
+            raise RuntimeError(
+                "GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON. Paste the full downloaded service account key file."
+            ) from None
+        try:
+            access_token = exchange_access_token(service_account)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(
+                f"Google OAuth token exchange HTTP {exc.code}: verify GOOGLE_SERVICE_ACCOUNT_JSON key is valid and active."
+            ) from None
 
-    appended = append_daily_row_idempotent(
-        date_utc=date_utc,
-        row=row,
-        fetch_dates_fn=lambda: fetch_existing_dates(spreadsheet_id, access_token),
-        append_fn=lambda r: append_row_to_sheet(spreadsheet_id, access_token, r),
-    )
+        appended = append_daily_row_idempotent(
+            date_utc=date_utc,
+            row=row,
+            fetch_dates_fn=lambda: fetch_existing_dates(spreadsheet_id, access_token),
+            append_fn=lambda r: append_row_to_sheet(spreadsheet_id, access_token, r),
+        )
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    write_step_summary(format_step_summary(date_utc, row, appended))
     if appended:
         print(f"Appended daily metrics row for {date_utc}.")
     else:
