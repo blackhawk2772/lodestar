@@ -562,14 +562,15 @@ class ExcursionControllerTest {
         )
         assertEquals(origin, controller.state.value.selfPosition)
 
-        // ~500 m multipath jump in 2 s must be dropped.
+        // ~500 m multipath jump in 2 s must be dropped without feeding hybrid heading.
         syncBodies.clear()
         val spike = GeoPoint(latDeg = 37.7794, lngDeg = -122.4194)
         controller.onSensorEvent(
             DeviceSensorEvent.PositionFix(
                 position = spike,
                 accuracyMeters = 10.0,
-                speedMps = 0.0,
+                courseDeg = 180.0,
+                speedMps = 10.0,
                 recordedAtIso = "2023-11-14T22:13:22Z",
                 elapsedRealtimeMs = 3_000L,
             ),
@@ -577,6 +578,7 @@ class ExcursionControllerTest {
         advanceTimeBy(4_000L)
         runCurrent()
         assertEquals(origin, controller.state.value.selfPosition)
+        assertEquals(HeadingSource.MAGNETOMETER, controller.state.value.headingSource)
         assertTrue(syncBodies.none { it.contains("37.7794") })
         controller.dispose()
     }

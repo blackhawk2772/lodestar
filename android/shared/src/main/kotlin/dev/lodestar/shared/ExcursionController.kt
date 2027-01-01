@@ -186,17 +186,22 @@ class ExcursionController(
     }
 
     fun onSensorEvent(event: DeviceSensorEvent) {
-        val fused = headingController.onSensorEvent(event)
         when (event) {
-            is DeviceSensorEvent.MagneticHeading -> mutate {
-                it.copy(
-                    deviceHeadingDeg = fused.headingDeg,
-                    headingSource = fused.source,
-                    needsCalibration = fused.needsCalibration,
-                )
+            is DeviceSensorEvent.MagneticHeading -> {
+                val fused = headingController.onSensorEvent(event)
+                mutate {
+                    it.copy(
+                        deviceHeadingDeg = fused.headingDeg,
+                        headingSource = fused.source,
+                        needsCalibration = fused.needsCalibration,
+                    )
+                }
             }
-            is DeviceSensorEvent.MagnetometerAccuracyChanged -> mutate {
-                it.copy(needsCalibration = fused.needsCalibration)
+            is DeviceSensorEvent.MagnetometerAccuracyChanged -> {
+                val fused = headingController.onSensorEvent(event)
+                mutate {
+                    it.copy(needsCalibration = fused.needsCalibration)
+                }
             }
             is DeviceSensorEvent.PositionFix -> {
                 val filteredPosition = positionFilter.filter(
@@ -205,6 +210,7 @@ class ExcursionController(
                     speedMps = event.speedMps,
                     elapsedRealtimeMs = event.elapsedRealtimeMs,
                 ) ?: return
+                val fused = headingController.onSensorEvent(event)
                 if (event.speedMps != null) {
                     cadenceState = cadenceState.copy(
                         isMoving = AdaptiveGpsCadence.isMovingSpeed(event.speedMps),
