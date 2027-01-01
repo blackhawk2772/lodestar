@@ -12,6 +12,7 @@ import android.hardware.display.DisplayManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.location.OnNmeaMessageListener
 import android.location.altitude.AltitudeConverter
 import android.os.Build
@@ -23,6 +24,7 @@ import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.GeoPoint
 import dev.lodestar.shared.Geospatial
 import dev.lodestar.shared.GpsRequestProfile
+import dev.lodestar.shared.LocationFixGate
 import dev.lodestar.shared.MagnetometerAccuracy
 import dev.lodestar.shared.NmeaGgaParser
 import dev.lodestar.shared.OrientationHeadingMath
@@ -49,6 +51,7 @@ class AndroidExcursionSensorAdapter(
     private var nmeaRegistered = false
     private var lastReportedAccuracy: MagnetometerAccuracy? = null
     private var activeProfile: GpsRequestProfile? = null
+    private val locationFixGate = LocationFixGate()
 
     @Volatile
     private var cachedGeoidSeparationMeters: Double? = null
@@ -154,6 +157,7 @@ class AndroidExcursionSensorAdapter(
         }
         cachedGeoidSeparationMeters = null
         altitudeConverterWarmupStarted.set(false)
+        locationFixGate.reset()
     }
 
     @Suppress("MissingPermission")
@@ -161,7 +165,14 @@ class AndroidExcursionSensorAdapter(
         if (locationRegistered) return
         if (emitLastKnown) {
             val lastKnown = runCatching {
-                locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                val fusedLastKnown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { locationManager.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }
+                        .getOrNull()
+                } else {
+                    null
+                }
+                fusedLastKnown
+                    ?: locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                     ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
             }.getOrNull()
             if (lastKnown != null && isFreshAcceptableLastKnown(lastKnown)) {
@@ -173,24 +184,47 @@ class AndroidExcursionSensorAdapter(
         // Keep OS-level minDistance at 0f so stationary Positions still arrive for the
         // 30s heartbeat and moving->stationary cadence transitions; AdaptiveGpsCadence
         // enforces the >=3m displacement filter in software.
-        val registeredGps = runCatching {
-            locationManager.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER,
-                minIntervalMs,
-                0f,
-                locationListener,
-            )
-            true
-        }.getOrDefault(false)
-
-        if (!registeredGps) {
+        val registeredFused = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER) }
+                .getOrDefault(false)
+        ) {
             runCatching {
+                val request = LocationRequest.Builder(minIntervalMs)
+                    .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                    .setMinUpdateDistanceMeters(0f)
+                    .build()
                 locationManager.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    minIntervalMs.coerceAtLeast(5_000L),
+                    LocationManager.FUSED_PROVIDER,
+                    request,
+                    ContextCompat.getMainExecutor(context),
+                    locationListener,
+                )
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        if (!registeredFused) {
+            val registeredGps = runCatching {
+                locationManager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    minIntervalMs,
                     0f,
                     locationListener,
                 )
+                true
+            }.getOrDefault(false)
+
+            if (!registeredGps) {
+                runCatching {
+                    locationManager.requestLocationUpdates(
+                        LocationManager.NETWORK_PROVIDER,
+                        minIntervalMs.coerceAtLeast(5_000L),
+                        0f,
+                        locationListener,
+                    )
+                }
             }
         }
         locationRegistered = true
@@ -274,7 +308,14 @@ class AndroidExcursionSensorAdapter(
     private fun emitLocation(loc: Location) {
         if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) return
         if (loc.latitude !in -90.0..90.0 || loc.longitude !in -180.0..180.0) return
-        if (loc.hasAccuracy() && loc.accuracy > MAX_ACCEPTABLE_ACCURACY_METERS) return
+
+        val accuracyMeters = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null
+        val monotonicMs = if (loc.elapsedRealtimeNanos > 0L) {
+            loc.elapsedRealtimeNanos / 1_000_000L
+        } else {
+            SystemClock.elapsedRealtime()
+        }
+        if (!locationFixGate.shouldAccept(accuracyMeters, monotonicMs)) return
 
         val mslAltMeters = resolveMslAltitudeMeters(loc)
         val fieldTimeMs = if (loc.time > 0L) loc.time else System.currentTimeMillis()
@@ -284,12 +325,6 @@ class AndroidExcursionSensorAdapter(
             (mslAltMeters ?: 0.0).toFloat(),
             fieldTimeMs,
         ).declination.toDouble()
-
-        val monotonicMs = if (loc.elapsedRealtimeNanos > 0L) {
-            loc.elapsedRealtimeNanos / 1_000_000L
-        } else {
-            SystemClock.elapsedRealtime()
-        }
 
         val normalizedCourseDeg = if (loc.hasBearing() && loc.bearing.isFinite()) {
             Geospatial.normalizeDegrees360(loc.bearing.toDouble())
@@ -304,11 +339,7 @@ class AndroidExcursionSensorAdapter(
                     lngDeg = loc.longitude,
                     altMeters = mslAltMeters,
                 ),
-                accuracyMeters = if (loc.hasAccuracy() && loc.accuracy.isFinite()) {
-                    loc.accuracy.toDouble()
-                } else {
-                    null
-                },
+                accuracyMeters = accuracyMeters,
                 courseDeg = normalizedCourseDeg,
                 speedMps = if (loc.hasSpeed() && loc.speed.isFinite()) {
                     loc.speed.toDouble().coerceAtLeast(0.0)
