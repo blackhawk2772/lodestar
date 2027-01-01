@@ -446,7 +446,7 @@ class ExcursionControllerTest {
         )
         advanceTimeBy(4_000L)
         runCurrent()
-        assertTrue(syncBodies.any { it.contains("37.7749") })
+        assertTrue(syncBodies.any { it.contains("2023-11-14T22:13:20Z") })
 
         // Tiny <3m move inside heartbeat window does NOT replace published position.
         syncBodies.clear()
@@ -460,7 +460,7 @@ class ExcursionControllerTest {
         )
         advanceTimeBy(4_000L)
         runCurrent()
-        assertTrue(syncBodies.none { it.contains("37.774905") })
+        assertTrue(syncBodies.none { it.contains("2023-11-14T22:13:25Z") })
 
         // Move >=3m publishes immediately.
         syncBodies.clear()
@@ -474,7 +474,7 @@ class ExcursionControllerTest {
         )
         advanceTimeBy(4_000L)
         runCurrent()
-        assertTrue(syncBodies.any { it.contains("37.775") })
+        assertTrue(syncBodies.any { it.contains("2023-11-14T22:13:30Z") })
 
         // Small move after 30s heartbeat also publishes.
         syncBodies.clear()
@@ -488,7 +488,7 @@ class ExcursionControllerTest {
         )
         advanceTimeBy(4_000L)
         runCurrent()
-        assertTrue(syncBodies.any { it.contains("37.775005") })
+        assertTrue(syncBodies.any { it.contains("2023-11-14T22:14:02Z") })
         controller.dispose()
     }
 
@@ -520,6 +520,64 @@ class ExcursionControllerTest {
             ),
         )
         assertEquals(CadenceMode.STATIONARY_OR_BACKGROUND, controller.state.value.gpsRequestProfile.mode)
+        controller.dispose()
+    }
+
+    @Test
+    fun multipathTeleportIsDiscardedBeforeStateUpdateOrSyncUpload() = runTest {
+        val syncBodies = mutableListOf<String>()
+        val transport = HttpTransport { req ->
+            when {
+                req.path == "/v1/excursions" -> HttpResult(
+                    201,
+                    """{"excursion_id":"exc-1","join_code":"K7M9PX","participant_id":"p-self","session_token":"tok-1","expires_at":"2026-12-24T12:00:00Z"}""",
+                )
+                req.path == "/v1/excursions/exc-1/sync" -> {
+                    syncBodies.add(req.jsonBody.orEmpty())
+                    HttpResult(
+                        200,
+                        """{"v":1,"revision":${syncBodies.size},"unchanged":false,"expires_at":"2026-12-24T12:00:00Z","excursion_id":"exc-1","self_participant_id":"p-self","host_participant_id":"p-self","join_code":"K7M9PX","participants":[{"participant_id":"p-self","display_name":"Alex","is_host":true,"is_paused":false,"connected":true}],"positions":[]}""",
+                    )
+                }
+                else -> HttpResult(404, """{"error":"not_found"}""")
+            }
+        }
+
+        val controller = ExcursionController(
+            client = LodestarClient(transport),
+            scope = backgroundScope,
+        )
+        controller.createExcursion("Alex")
+        runCurrent()
+
+        val origin = GeoPoint(latDeg = 37.7749, lngDeg = -122.4194)
+        controller.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = origin,
+                accuracyMeters = 5.0,
+                speedMps = 0.0,
+                recordedAtIso = "2023-11-14T22:13:20Z",
+                elapsedRealtimeMs = 1_000L,
+            ),
+        )
+        assertEquals(origin, controller.state.value.selfPosition)
+
+        // ~500 m multipath jump in 2 s must be dropped.
+        syncBodies.clear()
+        val spike = GeoPoint(latDeg = 37.7794, lngDeg = -122.4194)
+        controller.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = spike,
+                accuracyMeters = 10.0,
+                speedMps = 0.0,
+                recordedAtIso = "2023-11-14T22:13:22Z",
+                elapsedRealtimeMs = 3_000L,
+            ),
+        )
+        advanceTimeBy(4_000L)
+        runCurrent()
+        assertEquals(origin, controller.state.value.selfPosition)
+        assertTrue(syncBodies.none { it.contains("37.7794") })
         controller.dispose()
     }
 }

@@ -97,6 +97,7 @@ class ExcursionController(
     private val scope: CoroutineScope,
     private val headingController: HybridHeadingController = HybridHeadingController(),
     private val cadence: AdaptiveGpsCadence = AdaptiveGpsCadence(),
+    private val positionFilter: PositionFilter = PositionFilter(),
     private val nowEpochMsProvider: () -> Long = System::currentTimeMillis,
 ) {
     private var cadenceState = CadenceDeviceState(
@@ -198,6 +199,12 @@ class ExcursionController(
                 it.copy(needsCalibration = fused.needsCalibration)
             }
             is DeviceSensorEvent.PositionFix -> {
+                val filteredPosition = positionFilter.filter(
+                    position = event.position,
+                    accuracyMeters = event.accuracyMeters,
+                    speedMps = event.speedMps,
+                    elapsedRealtimeMs = event.elapsedRealtimeMs,
+                ) ?: return
                 if (event.speedMps != null) {
                     cadenceState = cadenceState.copy(
                         isMoving = AdaptiveGpsCadence.isMovingSpeed(event.speedMps),
@@ -206,7 +213,7 @@ class ExcursionController(
                 val profile = cadence.currentProfile(cadenceState)
                 mutate {
                     it.copy(
-                        selfPosition = event.position,
+                        selfPosition = filteredPosition,
                         deviceHeadingDeg = fused.headingDeg,
                         headingSource = fused.source,
                         needsCalibration = fused.needsCalibration,
@@ -217,13 +224,13 @@ class ExcursionController(
                 }
                 activeSyncLoop?.onCadenceChanged(profile.minIntervalMs)
                 if (!_state.value.isPaused &&
-                    cadence.shouldPublish(event.position, event.elapsedRealtimeMs, cadenceState)
+                    cadence.shouldPublish(filteredPosition, event.elapsedRealtimeMs, cadenceState)
                 ) {
                     activeSyncLoop?.updatePosition(
                         SyncPositionInput(
-                            lat = event.position.latDeg,
-                            lng = event.position.lngDeg,
-                            altMeters = event.position.altMeters,
+                            lat = filteredPosition.latDeg,
+                            lng = filteredPosition.lngDeg,
+                            altMeters = filteredPosition.altMeters,
                             headingDeg = event.courseDeg,
                             accuracyMeters = event.accuracyMeters,
                             recordedAt = event.recordedAtIso,
@@ -350,6 +357,7 @@ class ExcursionController(
         closeActiveSync()
         headingController.reset()
         cadence.reset()
+        positionFilter.reset()
         mutate {
             it.copy(
                 isLoading = false,
