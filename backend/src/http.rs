@@ -104,14 +104,21 @@ pub fn build_router(store: ExcursionStore) -> Router {
 }
 
 pub fn build_router_with_config(store: ExcursionStore, config: HttpConfig) -> Router {
+    build_routers_with_config(store, config).0
+}
+
+/// Builds the `(public_router, metrics_router)` pair sharing the same store and metrics state.
+///
+/// `/metrics` is intentionally omitted from `public_router` so it can be bound to an
+/// internal-only port for Prometheus scraping (e.g. Fly.io `[metrics]`).
+pub fn build_routers_with_config(store: ExcursionStore, config: HttpConfig) -> (Router, Router) {
     let state = AppState {
         store,
         config,
         metrics: Metrics::new(),
     };
-    Router::new()
+    let public_router = Router::new()
         .route("/healthz", get(healthz))
-        .route("/metrics", get(prometheus_metrics))
         .route("/v1/excursions", post(create_excursion))
         .route("/v1/excursions/join", post(join_excursion))
         .route("/v1/excursions/{id}/rotate-code", post(rotate_code))
@@ -123,7 +130,11 @@ pub fn build_router_with_config(store: ExcursionStore, config: HttpConfig) -> Ro
             state.clone(),
             observe_http_request,
         ))
-        .with_state(state)
+        .with_state(state.clone());
+    let metrics_router = Router::new()
+        .route("/metrics", get(prometheus_metrics))
+        .with_state(state);
+    (public_router, metrics_router)
 }
 
 async fn observe_http_request(

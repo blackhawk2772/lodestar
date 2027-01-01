@@ -23,6 +23,11 @@ const ONLINE_WINDOW_SECS: i64 = 90;
 const SYNC_RATE_WINDOW_SECS: i64 = 10;
 const MAX_SYNCS_PER_WINDOW: usize = 10;
 
+pub const EXCURSION_DURATION_BUCKETS_SECS: [u64; 9] = [
+    60, 300, 900, 1_800, 3_600, 7_200, 14_400, 28_800, 86_400,
+];
+pub const EXCURSION_PEAK_PARTICIPANTS_BUCKETS: [u64; 7] = [1, 2, 3, 5, 10, 20, 30];
+
 pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;
 }
@@ -283,7 +288,9 @@ struct ExcursionRecord {
     join_code: String,
     host_participant_id: Uuid,
     revision: u64,
+    created_at: Timestamp,
     expires_at: Timestamp,
+    peak_participants: usize,
     participants: HashMap<Uuid, ParticipantRecord>,
     positions: HashMap<Uuid, PositionView>,
 }
@@ -323,12 +330,92 @@ impl ExcursionRecord {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum CompletionReason {
+    HostEnded,
+    AllLeft,
+    Expired,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StoreStatsSnapshot {
+    pub active_excursions: usize,
+    pub active_participants: usize,
+    pub excursions_created_total: u64,
+    pub participants_joined_host_total: u64,
+    pub participants_joined_guest_total: u64,
+    pub excursions_completed_host_ended_total: u64,
+    pub excursions_completed_all_left_total: u64,
+    pub excursions_completed_expired_total: u64,
+    pub sync_responses_snapshot_total: u64,
+    pub sync_responses_unchanged_total: u64,
+    pub positions_received_total: u64,
+    pub excursion_duration_buckets: [u64; EXCURSION_DURATION_BUCKETS_SECS.len()],
+    pub excursion_duration_count: u64,
+    pub excursion_duration_sum_secs: u64,
+    pub excursion_peak_participants_buckets: [u64; EXCURSION_PEAK_PARTICIPANTS_BUCKETS.len()],
+    pub excursion_peak_participants_count: u64,
+    pub excursion_peak_participants_sum: u64,
+}
+
+#[derive(Default)]
+struct LifecycleStats {
+    excursions_created_total: u64,
+    participants_joined_host_total: u64,
+    participants_joined_guest_total: u64,
+    excursions_completed_host_ended_total: u64,
+    excursions_completed_all_left_total: u64,
+    excursions_completed_expired_total: u64,
+    sync_responses_snapshot_total: u64,
+    sync_responses_unchanged_total: u64,
+    positions_received_total: u64,
+    excursion_duration_buckets: [u64; EXCURSION_DURATION_BUCKETS_SECS.len()],
+    excursion_duration_count: u64,
+    excursion_duration_sum_secs: u64,
+    excursion_peak_participants_buckets: [u64; EXCURSION_PEAK_PARTICIPANTS_BUCKETS.len()],
+    excursion_peak_participants_count: u64,
+    excursion_peak_participants_sum: u64,
+}
+
+impl LifecycleStats {
+    fn record_completed(
+        &mut self,
+        excursion: &ExcursionRecord,
+        now: Timestamp,
+        reason: CompletionReason,
+    ) {
+        match reason {
+            CompletionReason::HostEnded => self.excursions_completed_host_ended_total += 1,
+            CompletionReason::AllLeft => self.excursions_completed_all_left_total += 1,
+            CompletionReason::Expired => self.excursions_completed_expired_total += 1,
+        }
+
+        let duration_secs = (now.as_second() - excursion.created_at.as_second()).max(0) as u64;
+        for (idx, &bound) in EXCURSION_DURATION_BUCKETS_SECS.iter().enumerate() {
+            if duration_secs <= bound {
+                self.excursion_duration_buckets[idx] += 1;
+            }
+        }
+        self.excursion_duration_count += 1;
+        self.excursion_duration_sum_secs += duration_secs;
+
+        let peak = excursion.peak_participants as u64;
+        for (idx, &bound) in EXCURSION_PEAK_PARTICIPANTS_BUCKETS.iter().enumerate() {
+            if peak <= bound {
+                self.excursion_peak_participants_buckets[idx] += 1;
+            }
+        }
+        self.excursion_peak_participants_count += 1;
+        self.excursion_peak_participants_sum += peak;
+    }
+}
+
 #[derive(Default)]
 struct StoreInner {
     excursions: HashMap<Uuid, ExcursionRecord>,
     join_code_index: HashMap<String, Uuid>,
     failed_joins: HashMap<RateLimitKey, Vec<Timestamp>>,
-    excursions_created_total: u64,
+    stats: LifecycleStats,
 }
 
 #[derive(Clone)]
@@ -374,7 +461,7 @@ impl ExcursionStore {
             .values()
             .filter(|excursion| now < excursion.expires_at)
             .count();
-        (active, store.excursions_created_total)
+        (active, store.stats.excursions_created_total)
     }
 
     pub fn active_participant_count(&self) -> usize {
@@ -392,6 +479,43 @@ impl ExcursionStore {
                     .count()
             })
             .sum()
+    }
+
+    pub fn stats_snapshot(&self) -> StoreStatsSnapshot {
+        let now = self.clock.now();
+        let store = self.inner.read().expect("excursion store lock poisoned");
+        let mut active_excursions = 0usize;
+        let mut active_participants = 0usize;
+        for excursion in store.excursions.values() {
+            if now < excursion.expires_at {
+                active_excursions += 1;
+                active_participants += excursion
+                    .participants
+                    .values()
+                    .filter(|p| p.is_online(now))
+                    .count();
+            }
+        }
+        let s = &store.stats;
+        StoreStatsSnapshot {
+            active_excursions,
+            active_participants,
+            excursions_created_total: s.excursions_created_total,
+            participants_joined_host_total: s.participants_joined_host_total,
+            participants_joined_guest_total: s.participants_joined_guest_total,
+            excursions_completed_host_ended_total: s.excursions_completed_host_ended_total,
+            excursions_completed_all_left_total: s.excursions_completed_all_left_total,
+            excursions_completed_expired_total: s.excursions_completed_expired_total,
+            sync_responses_snapshot_total: s.sync_responses_snapshot_total,
+            sync_responses_unchanged_total: s.sync_responses_unchanged_total,
+            positions_received_total: s.positions_received_total,
+            excursion_duration_buckets: s.excursion_duration_buckets,
+            excursion_duration_count: s.excursion_duration_count,
+            excursion_duration_sum_secs: s.excursion_duration_sum_secs,
+            excursion_peak_participants_buckets: s.excursion_peak_participants_buckets,
+            excursion_peak_participants_count: s.excursion_peak_participants_count,
+            excursion_peak_participants_sum: s.excursion_peak_participants_sum,
+        }
     }
 
     pub fn create_excursion(&self, display_name: &str) -> Result<CreatedExcursion, DomainError> {
@@ -428,7 +552,9 @@ impl ExcursionStore {
             join_code: join_code.clone(),
             host_participant_id: participant_id,
             revision: 1,
+            created_at: now,
             expires_at,
+            peak_participants: 1,
             participants,
             positions: HashMap::new(),
         };
@@ -437,7 +563,8 @@ impl ExcursionStore {
             .join_code_index
             .insert(join_code.clone(), excursion_id);
         store.excursions.insert(excursion_id, record);
-        store.excursions_created_total += 1;
+        store.stats.excursions_created_total += 1;
+        store.stats.participants_joined_host_total += 1;
 
         Ok(CreatedExcursion {
             excursion_id,
@@ -502,13 +629,16 @@ impl ExcursionStore {
             sync_timestamps: Vec::new(),
         };
         excursion.participants.insert(participant_id, participant);
+        excursion.peak_participants = excursion.peak_participants.max(excursion.participants.len());
         excursion.revision += 1;
+        let expires_at = excursion.expires_at;
+        store.stats.participants_joined_guest_total += 1;
 
         Ok(JoinedExcursion {
             excursion_id,
             participant_id,
             session_token,
-            expires_at: excursion.expires_at,
+            expires_at,
         })
     }
 
@@ -598,11 +728,17 @@ impl ExcursionStore {
             && req.since_revision == Some(excursion.revision);
 
         if unchanged {
+            let revision = excursion.revision;
+            let expires_at = excursion.expires_at;
+            store.stats.sync_responses_unchanged_total += 1;
+            if position_updated {
+                store.stats.positions_received_total += 1;
+            }
             return Ok(SyncOutput {
                 v: 1,
-                revision: excursion.revision,
+                revision,
                 unchanged: true,
-                expires_at: excursion.expires_at,
+                expires_at,
                 excursion_id: None,
                 self_participant_id: None,
                 host_participant_id: None,
@@ -612,12 +748,12 @@ impl ExcursionStore {
             });
         }
 
-        Ok(build_sync_snapshot(
-            excursion,
-            caller_id,
-            caller_paused,
-            now,
-        ))
+        let output = build_sync_snapshot(excursion, caller_id, caller_paused, now);
+        store.stats.sync_responses_snapshot_total += 1;
+        if position_updated {
+            store.stats.positions_received_total += 1;
+        }
+        Ok(output)
     }
 
     pub fn rotate_join_code(
@@ -685,7 +821,11 @@ impl ExcursionStore {
         };
 
         store.join_code_index.remove(&join_code);
-        store.excursions.remove(&excursion_id);
+        if let Some(removed) = store.excursions.remove(&excursion_id) {
+            store
+                .stats
+                .record_completed(&removed, now, CompletionReason::HostEnded);
+        }
         Ok(())
     }
 
@@ -717,7 +857,11 @@ impl ExcursionStore {
 
         if let Some(code) = remove_join_code {
             store.join_code_index.remove(&code);
-            store.excursions.remove(&excursion_id);
+            if let Some(removed) = store.excursions.remove(&excursion_id) {
+                store
+                    .stats
+                    .record_completed(&removed, now, CompletionReason::AllLeft);
+            }
         }
         Ok(())
     }
@@ -752,7 +896,11 @@ impl ExcursionStore {
         }
 
         for (excursion_id, join_code) in excursions_to_remove {
-            store.excursions.remove(&excursion_id);
+            if let Some(removed) = store.excursions.remove(&excursion_id) {
+                store
+                    .stats
+                    .record_completed(&removed, now, CompletionReason::Expired);
+            }
             store.join_code_index.remove(&join_code);
         }
 
@@ -803,6 +951,9 @@ fn evict_if_empty_or_expired(store: &mut StoreInner, excursion_id: Uuid, now: Ti
     if should_evict {
         if let Some(removed) = store.excursions.remove(&excursion_id) {
             store.join_code_index.remove(&removed.join_code);
+            store
+                .stats
+                .record_completed(&removed, now, CompletionReason::Expired);
         }
     }
     should_evict

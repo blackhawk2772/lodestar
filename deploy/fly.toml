@@ -11,8 +11,13 @@ primary_region = "fra"
 
 [env]
   PORT = "8080"
+  METRICS_PORT = "9091"
   RUST_LOG = "info"
   TRUST_PROXY_HEADERS = "true"
+
+[metrics]
+  port = 9091
+  path = "/metrics"
 
 [http_service]
   internal_port = 8080

@@ -71,10 +71,11 @@ Refer to [GLOSSARY.md](../GLOSSARY.md) for canonical terminology.
   - Runs with `foregroundServiceType="location"` (requires `ACCESS_FINE_LOCATION` + `FOREGROUND_SERVICE_LOCATION`, avoiding `ACCESS_BACKGROUND_LOCATION` Play Store restrictions) and a persistent notification showing active Excursion status + quick **Open / Pause / Leave** actions.
   - Owns both `FusedLocationProviderClient` and the HTTP/2 sync loop so locking the screen or pocketing the phone never suspends updates.
 - **Adaptive Sync & GPS Cadence** (no 25s keepalive timer):
-  - Moving + active: every **3–5s** (only uploading a new **Position** when displaced ≥ 3m, still syncing on cadence).
-  - Stationary / backgrounded: every **15–30s**.
+  - Moving + active: every **3–5s** (4s default; only uploading a new **Position** when displaced ≥ 3m, plus 30s heartbeat).
+  - Stationary + foreground: every **10s**.
+  - Backgrounded: every **20s**.
   - Low-battery mode: every **60s**.
-  - Garmin / Zepp OS watches: **10–15s active / 30–60s backgrounded**.
+  - Garmin / Zepp OS watches: **5s active / 30s backgrounded** (with an in-flight guard on Garmin so slow BLE responses never overlap).
 - **Dead-Zone Recovery**:
   - `ConnectivityManager.NetworkCallback` triggers an immediate sync when signal returns, paired with jittered exponential backoff (1s → 30s cap) on transient errors.
 - **Compass Bearing & Hybrid Heading (`:shared`)**:
@@ -101,7 +102,22 @@ Refer to [GLOSSARY.md](../GLOSSARY.md) for canonical terminology.
 ## Observability & Testing
 
 - **Logs**: Structured JSON via `tracing`; coordinates, session tokens, and raw IPs are strictly excluded from logs.
-- **Metrics**: Prometheus/OpenMetrics `/metrics` endpoint tracking active synced **Participants**, active/total **Excursions**, HTTP sync throughput/latency, error rates, and coarse ISO country counts via Cloudflare's `CF-IPCountry` header (raw IP immediately discarded).
+- **Metrics**: Prometheus/OpenMetrics `/metrics` endpoint served on a dedicated internal-only port (`METRICS_PORT`, default `9091`) — never on the public HTTP port (`8080`). Fly.io scrapes it privately via `[metrics]` in `deploy/fly.toml` and retains **30 days** of history automatically with zero database or PII. Tracks:
+  - Live gauges: `lodestar_active_excursions`, `lodestar_active_participants`
+  - Growth & engagement counters: `lodestar_excursions_created_total`, `lodestar_participants_joined_total{role="host|guest"}`, `lodestar_excursions_completed_total{reason="host_ended|all_left|expired"}`, `lodestar_sync_responses_total{outcome="snapshot|unchanged"}`, `lodestar_positions_received_total`
+  - Lifecycle histograms: `lodestar_excursion_duration_seconds`, `lodestar_excursion_peak_participants`
+  - HTTP/geo metrics: `lodestar_http_requests_total`, `lodestar_http_request_duration_seconds`, `lodestar_errors_total`, `lodestar_requests_by_country_total` (coarse ISO country via Cloudflare `CF-IPCountry`, raw IP immediately discarded)
+- **Fly.io 30-day PromQL Queries (`fly-metrics.net` / Explore)**:
+  | Question | PromQL |
+  | --- | --- |
+  | Excursions created (30d) | `sum(increase(lodestar_excursions_created_total[30d]))` |
+  | Total Participant sessions (30d) | `sum(increase(lodestar_participants_joined_total[30d]))` |
+  | Hosts vs Guests (30d) | `sum by (role) (increase(lodestar_participants_joined_total[30d]))` |
+  | Group vs solo completion share | `sum(increase(lodestar_excursion_peak_participants_bucket{le="1"}[30d]))` vs `sum(increase(lodestar_excursion_peak_participants_count[30d]))` |
+  | Median Excursion duration | `histogram_quantile(0.5, sum by (le) (increase(lodestar_excursion_duration_seconds_bucket[30d])))` |
+  | Peak concurrent active Participants (30d) | `max_over_time(lodestar_active_participants[30d])` |
+  | Top countries (30d) | `topk(10, sum by (country) (increase(lodestar_requests_by_country_total[30d])))` |
+  | Sync `unchanged` short-circuit ratio | `sum(increase(lodestar_sync_responses_total{outcome="unchanged"}[30d])) / sum(increase(lodestar_sync_responses_total[30d]))` |
 - **Tests**:
   - Rust unit + integration tests (`cargo test` covering Excursion lifecycle, Host auto-promotion, disconnect grace window, `unchanged` short-circuiting, TTL eviction, reciprocity, rate limits, and zero-PII structured logs), `cargo clippy --all-targets -- -D warnings`.
   - Kotlin `:shared` unit tests (bearing/distance math, hybrid heading, adaptive cadence, JSON serialization) + Android lint.

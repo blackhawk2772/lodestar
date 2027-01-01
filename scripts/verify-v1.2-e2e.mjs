@@ -238,13 +238,16 @@ async function main() {
   assert.equal(androidAfterEnd.status, 404);
   console.log(`[PASS] 404 ${EXCURSION_ENDED_MESSAGE} termination verified`);
 
-  // 12. /metrics non-PII check (no coordinates)
-  const metricsResp = await fetch(`${baseUrl}/metrics`);
+  // 12. /metrics must not be exposed on the public port; check internal metrics port
+  const publicMetricsResp = await fetch(`${baseUrl}/metrics`);
+  assert.equal(publicMetricsResp.status, 404, "Public /metrics must return 404");
+  const metricsBaseUrl = (process.argv[3] || process.env.METRICS_BASE_URL || "http://127.0.0.1:9091").replace(/\/+$/, "");
+  const metricsResp = await fetch(`${metricsBaseUrl}/metrics`);
   assert.equal(metricsResp.status, 200);
   const metricsText = await metricsResp.text();
   assert.equal(metricsText.includes("37.7749"), false);
   assert.equal(metricsText.includes("-122.4194"), false);
-  console.log("[PASS] /metrics exposes zero PII/coordinates");
+  console.log("[PASS] /metrics hidden on public port and exposes zero PII/coordinates on internal port");
 
   console.log("\nALL v1.2 CROSS-PLATFORM E2E CHECKS PASSED.");
 }

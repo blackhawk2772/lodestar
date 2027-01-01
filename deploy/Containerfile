@@ -22,6 +22,7 @@ RUN cargo build --release --locked --bin lodestar-backend \
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:777e96cf322c46bc32aca926c263624c4dc8d7cf37e2fa65ba2c7e697318ebbb
 
 ENV PORT=8080 \
+    METRICS_PORT=9091 \
     RUST_LOG=info
 
 COPY --from=builder /build/target/release/lodestar-backend /usr/local/bin/lodestar-backend

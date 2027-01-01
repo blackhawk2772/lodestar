@@ -3,7 +3,9 @@ use std::fmt::Write;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use crate::domain::ExcursionStore;
+use crate::domain::{
+    ExcursionStore, EXCURSION_DURATION_BUCKETS_SECS, EXCURSION_PEAK_PARTICIPANTS_BUCKETS,
+};
 
 pub const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
@@ -118,16 +120,15 @@ impl Metrics {
     }
 
     pub fn render_prometheus(&self, store: &ExcursionStore) -> String {
-        let mut out = String::with_capacity(2048);
-        let (active_excursions, excursions_created) = store.excursion_counts();
-        let active_participants = store.active_participant_count();
+        let mut out = String::with_capacity(4096);
+        let stats = store.stats_snapshot();
 
         let _ = writeln!(
             out,
             "# HELP lodestar_active_excursions Number of currently active non-expired Excursions."
         );
         let _ = writeln!(out, "# TYPE lodestar_active_excursions gauge");
-        let _ = writeln!(out, "lodestar_active_excursions {active_excursions}");
+        let _ = writeln!(out, "lodestar_active_excursions {}", stats.active_excursions);
 
         let _ = writeln!(
             out,
@@ -136,7 +137,8 @@ impl Metrics {
         let _ = writeln!(out, "# TYPE lodestar_excursions_created_total counter");
         let _ = writeln!(
             out,
-            "lodestar_excursions_created_total {excursions_created}"
+            "lodestar_excursions_created_total {}",
+            stats.excursions_created_total
         );
 
         let _ = writeln!(
@@ -144,7 +146,134 @@ impl Metrics {
             "# HELP lodestar_active_participants Number of active Participants synced within the online window."
         );
         let _ = writeln!(out, "# TYPE lodestar_active_participants gauge");
-        let _ = writeln!(out, "lodestar_active_participants {active_participants}");
+        let _ = writeln!(
+            out,
+            "lodestar_active_participants {}",
+            stats.active_participants
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP lodestar_participants_joined_total Total Participants who created or joined an Excursion by role."
+        );
+        let _ = writeln!(out, "# TYPE lodestar_participants_joined_total counter");
+        let _ = writeln!(
+            out,
+            "lodestar_participants_joined_total{{role=\"host\"}} {}",
+            stats.participants_joined_host_total
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_participants_joined_total{{role=\"guest\"}} {}",
+            stats.participants_joined_guest_total
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP lodestar_excursions_completed_total Total completed Excursions by completion reason."
+        );
+        let _ = writeln!(out, "# TYPE lodestar_excursions_completed_total counter");
+        let _ = writeln!(
+            out,
+            "lodestar_excursions_completed_total{{reason=\"host_ended\"}} {}",
+            stats.excursions_completed_host_ended_total
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_excursions_completed_total{{reason=\"all_left\"}} {}",
+            stats.excursions_completed_all_left_total
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_excursions_completed_total{{reason=\"expired\"}} {}",
+            stats.excursions_completed_expired_total
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP lodestar_excursion_duration_seconds Lifetime of completed Excursions in seconds."
+        );
+        let _ = writeln!(out, "# TYPE lodestar_excursion_duration_seconds histogram");
+        for (idx, &bound) in EXCURSION_DURATION_BUCKETS_SECS.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "lodestar_excursion_duration_seconds_bucket{{le=\"{bound}\"}} {}",
+                stats.excursion_duration_buckets[idx]
+            );
+        }
+        let _ = writeln!(
+            out,
+            "lodestar_excursion_duration_seconds_bucket{{le=\"+Inf\"}} {}",
+            stats.excursion_duration_count
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_excursion_duration_seconds_sum {}",
+            stats.excursion_duration_sum_secs
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_excursion_duration_seconds_count {}",
+            stats.excursion_duration_count
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP lodestar_excursion_peak_participants Peak Participant count reached by completed Excursions."
+        );
+        let _ = writeln!(
+            out,
+            "# TYPE lodestar_excursion_peak_participants histogram"
+        );
+        for (idx, &bound) in EXCURSION_PEAK_PARTICIPANTS_BUCKETS.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "lodestar_excursion_peak_participants_bucket{{le=\"{bound}\"}} {}",
+                stats.excursion_peak_participants_buckets[idx]
+            );
+        }
+        let _ = writeln!(
+            out,
+            "lodestar_excursion_peak_participants_bucket{{le=\"+Inf\"}} {}",
+            stats.excursion_peak_participants_count
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_excursion_peak_participants_sum {}",
+            stats.excursion_peak_participants_sum
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_excursion_peak_participants_count {}",
+            stats.excursion_peak_participants_count
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP lodestar_sync_responses_total Total sync responses by outcome."
+        );
+        let _ = writeln!(out, "# TYPE lodestar_sync_responses_total counter");
+        let _ = writeln!(
+            out,
+            "lodestar_sync_responses_total{{outcome=\"snapshot\"}} {}",
+            stats.sync_responses_snapshot_total
+        );
+        let _ = writeln!(
+            out,
+            "lodestar_sync_responses_total{{outcome=\"unchanged\"}} {}",
+            stats.sync_responses_unchanged_total
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP lodestar_positions_received_total Total Position updates received via sync."
+        );
+        let _ = writeln!(out, "# TYPE lodestar_positions_received_total counter");
+        let _ = writeln!(
+            out,
+            "lodestar_positions_received_total {}",
+            stats.positions_received_total
+        );
 
         let _ = writeln!(
             out,
