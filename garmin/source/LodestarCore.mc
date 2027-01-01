@@ -300,11 +300,21 @@ module LodestarCore {
 
     function formatDistance(meters as Double) as String {
         if (meters < 0.0d) { meters = 0.0d; }
-        var roundedMeters = roundHalfAwayFromZero(meters);
-        if (roundedMeters < 1000) {
-            return roundedMeters.toString() + " m";
+        if (meters < 10.0d) {
+            return "Nearby";
         }
-        var kmTenths = roundHalfAwayFromZero((meters / 1000.0d) * 10.0d);
+        if (meters < 100.0d) {
+            var rounded5 = roundHalfAwayFromZero(meters / 5.0d) * 5;
+            return rounded5.toString() + " m";
+        }
+        if (meters < 1000.0d) {
+            var rounded10 = roundHalfAwayFromZero(meters / 10.0d) * 10;
+            if (rounded10 >= 1000) {
+                return "1.0 km";
+            }
+            return rounded10.toString() + " m";
+        }
+        var kmTenths = roundHalfAwayFromZero(meters / 100.0d);
         var whole = kmTenths / 10;
         var frac = kmTenths % 10;
         return whole.toString() + "." + frac.toString() + " km";

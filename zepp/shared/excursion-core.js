@@ -114,12 +114,18 @@ export function computeArrowPolygon(cx, cy, radius, relativeBearingDeg) {
 
 export function formatDistance(meters) {
   const clamped = Math.max(0, meters);
-  const roundedMeters = Math.round(clamped);
-  if (roundedMeters < 1000) {
-    return `${roundedMeters} m`;
+  if (clamped < 10) {
+    return "Nearby";
   }
-  const kmTenths = Math.round((clamped / 1000) * 10) / 10;
-  return `${kmTenths.toFixed(1)} km`;
+  if (clamped < 100) {
+    return `${Math.floor(clamped / 5 + 0.5) * 5} m`;
+  }
+  if (clamped < 1000) {
+    const rounded = Math.floor(clamped / 10 + 0.5) * 10;
+    return rounded >= 1000 ? "1.0 km" : `${rounded} m`;
+  }
+  const kmTenths = Math.floor(clamped / 100 + 0.5);
+  return `${Math.floor(kmTenths / 10)}.${kmTenths % 10} km`;
 }
 
 export function formatElevationDelta(deltaMeters) {

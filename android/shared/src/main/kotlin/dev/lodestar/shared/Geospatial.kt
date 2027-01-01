@@ -4,6 +4,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -98,12 +99,17 @@ object Geospatial {
 
     fun formatDistance(distanceMeters: Double): String {
         val clamped = distanceMeters.coerceAtLeast(0.0)
-        return if (clamped < 1_000.0) {
-            "${clamped.roundToInt()} m"
-        } else {
-            val km = clamped / 1_000.0
-            val roundedTenths = (km * 10.0).roundToInt() / 10.0
-            "$roundedTenths km"
+        return when {
+            clamped < 10.0 -> "Nearby"
+            clamped < 100.0 -> "${(floor(clamped / 5.0 + 0.5).toInt()) * 5} m"
+            clamped < 1_000.0 -> {
+                val rounded = floor(clamped / 10.0 + 0.5).toInt() * 10
+                if (rounded >= 1_000) "1.0 km" else "$rounded m"
+            }
+            else -> {
+                val kmTenths = floor(clamped / 100.0 + 0.5).toInt()
+                "${kmTenths / 10}.${kmTenths % 10} km"
+            }
         }
     }
 
