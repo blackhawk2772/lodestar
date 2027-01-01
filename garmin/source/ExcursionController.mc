@@ -36,7 +36,9 @@ class ExcursionController {
     private var _selfSpeedMps as Double = 0.0d;
     private var _gpsCourseDeg as Double? = null;
     private var _magHeadingDeg as Double = 0.0d;
+    private var _hasMagHeading as Boolean = false;
     private var _lastSentSample as LodestarCore.PositionSample? = null;
+    private var _pendingSentSample as LodestarCore.PositionSample? = null;
 
     private var _focusedTargetId as String? = null;
     private var _hasExplicitFocus as Boolean = false;
@@ -96,7 +98,8 @@ class ExcursionController {
     }
 
     function onHeading(magHeadingDeg as Double) as Void {
-        _magHeadingDeg = magHeadingDeg;
+        _magHeadingDeg = LodestarCore.normalizeDegrees360(magHeadingDeg);
+        _hasMagHeading = true;
         _lifecycle.requestUpdate();
     }
 
@@ -106,7 +109,12 @@ class ExcursionController {
         _selfAlt = alt;
         _selfSpeedMps = speedMps;
         if (courseDeg != null) {
-            _gpsCourseDeg = courseDeg;
+            _gpsCourseDeg = LodestarCore.normalizeDegrees360(courseDeg);
+            if (!_hasMagHeading) {
+                _magHeadingDeg = _gpsCourseDeg;
+            }
+        } else {
+            _gpsCourseDeg = null;
         }
         _recorder.markDataRecorded();
         _lifecycle.requestUpdate();
@@ -340,6 +348,7 @@ class ExcursionController {
             payload["since_revision"] = _revision;
         }
         var nowMs = _clock.nowTimerMs();
+        _pendingSentSample = null;
         if (!_isPaused && _selfLat != null && _selfLng != null) {
             var sample = new LodestarCore.PositionSample(_selfLat, _selfLng, nowMs);
             if (LodestarCore.shouldAttachPosition(_lastSentSample, sample)) {
@@ -352,10 +361,10 @@ class ExcursionController {
                     pos["alt_m"] = _selfAlt;
                 }
                 if (_gpsCourseDeg != null) {
-                    pos["heading_deg"] = _gpsCourseDeg;
+                    pos["heading_deg"] = LodestarCore.normalizeDegrees360(_gpsCourseDeg);
                 }
                 payload["position"] = pos;
-                _lastSentSample = sample;
+                _pendingSentSample = sample;
             }
         }
         _transport.postJson(
@@ -384,9 +393,14 @@ class ExcursionController {
             return;
         }
         if (responseCode != 200 || data == null) {
+            _pendingSentSample = null;
             _statusText = "Reconnecting…";
             _lifecycle.requestUpdate();
             return;
+        }
+        if (_pendingSentSample != null) {
+            _lastSentSample = _pendingSentSample;
+            _pendingSentSample = null;
         }
         _revision = data["revision"] as Number;
         if (data["unchanged"] == true) {
@@ -454,6 +468,10 @@ class ExcursionController {
         _positions = {};
         _focusedTargetId = null;
         _hasExplicitFocus = false;
+        _gpsCourseDeg = null;
+        _magHeadingDeg = 0.0d;
+        _hasMagHeading = false;
         _lastSentSample = null;
+        _pendingSentSample = null;
     }
 }

@@ -51,8 +51,6 @@ class LodestarApp extends Application.AppBase {
         Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPosition));
         if (recordActivity) {
             Sensor.setEnabledSensors([Sensor.SENSOR_HEARTRATE]);
-        } else {
-            Sensor.setEnabledSensors([]);
         }
         Sensor.enableSensorEvents(method(:onSensor));
     }
@@ -67,16 +65,37 @@ class LodestarApp extends Application.AppBase {
         if (_controller == null || info.position == null) {
             return;
         }
+        if (info.accuracy == null ||
+            info.accuracy == Position.QUALITY_NOT_AVAILABLE ||
+            info.accuracy == Position.QUALITY_LAST_KNOWN) {
+            return;
+        }
         var degs = info.position.toDegrees();
-        var alt = info.altitude != null ? info.altitude.toDouble() : null;
-        var courseDeg = info.heading != null ? Math.toDegrees(info.heading).toDouble() : null;
-        var speedMps = info.speed != null ? info.speed.toDouble() : 0.0d;
-        _controller.onPosition(degs[0], degs[1], alt, speedMps, courseDeg);
+        if (degs.size() < 2) {
+            return;
+        }
+        var lat = degs[0].toDouble();
+        var lng = degs[1].toDouble();
+        if (lat < -90.0d || lat > 90.0d || lng < -180.0d || lng > 180.0d) {
+            return;
+        }
+        var alt = null;
+        if (info.altitude != null) {
+            var a = info.altitude.toDouble();
+            if (a >= -1000.0d && a <= 20000.0d) {
+                alt = a;
+            }
+        }
+        var courseDeg = info.heading != null
+            ? LodestarCore.normalizeDegrees360(Math.toDegrees(info.heading).toDouble())
+            : null;
+        var speedMps = (info.speed != null && info.speed > 0) ? info.speed.toDouble() : 0.0d;
+        _controller.onPosition(lat, lng, alt, speedMps, courseDeg);
     }
 
     function onSensor(info as Sensor.Info) as Void {
         if (_controller != null && info.heading != null) {
-            _controller.onHeading(Math.toDegrees(info.heading));
+            _controller.onHeading(LodestarCore.normalizeDegrees360(Math.toDegrees(info.heading).toDouble()));
         }
     }
 

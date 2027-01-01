@@ -79,9 +79,6 @@ class CompassView extends WatchUi.View {
         dc.drawText(cx, (dc.getHeight() * 0.56).toNumber(), Graphics.FONT_SMALL, target.displayName, Graphics.TEXT_JUSTIFY_CENTER);
 
         var metricText = target.distanceMeters != null ? LodestarCore.formatDistance(target.distanceMeters) : "Locating…";
-        if (target.elevationDeltaMeters != null) {
-            metricText = metricText + " · " + LodestarCore.formatElevationDelta(target.elevationDeltaMeters);
-        }
         dc.setColor(arrowColor, Graphics.COLOR_TRANSPARENT);
         dc.drawText(cx, (dc.getHeight() * 0.69).toNumber(), Graphics.FONT_TINY, metricText, Graphics.TEXT_JUSTIFY_CENTER);
 

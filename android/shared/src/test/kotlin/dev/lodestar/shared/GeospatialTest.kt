@@ -83,9 +83,9 @@ class GeospatialTest {
 
         assertEquals("42 m", Geospatial.formatDistance(42.4))
         assertEquals("1.3 km", Geospatial.formatDistance(1_260.0))
-        assertEquals("+45 m", Geospatial.formatElevationDelta(45.2))
-        assertEquals("-12 m", Geospatial.formatElevationDelta(-11.8))
-        assertEquals("0 m", Geospatial.formatElevationDelta(-0.2))
+        assertEquals("▲ 45 m", Geospatial.formatElevationDelta(45.2))
+        assertEquals("▼ 12 m", Geospatial.formatElevationDelta(-11.8))
+        assertEquals("↕ 0 m", Geospatial.formatElevationDelta(-0.2))
     }
 
     @Test

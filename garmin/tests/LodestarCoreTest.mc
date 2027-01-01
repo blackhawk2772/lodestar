@@ -328,3 +328,98 @@ function testControllerPublicFlowStalenessFocusLeaveAnd404(logger as Test.Logger
     Test.assertEqual(1, factory.lastSession.saveCount);
     return true;
 }
+
+(:test)
+function testGarminHeadingNormalizationRetryOnFailureAndFallbackHeading(logger as Test.Logger) as Boolean {
+    var transport = new FakeTransport();
+    var clock = new FakeClock();
+    var timer = new FakeTimer();
+    var lifecycle = new FakeLifecycle();
+    var factory = new FakeSessionFactory();
+
+    var ctrl = new ExcursionController(
+        "http://127.0.0.1:8080",
+        "Alex",
+        "",
+        new ActivityRecorder(false, 0, factory),
+        transport,
+        clock,
+        timer,
+        lifecycle
+    );
+    ctrl.start();
+    transport.respondLast(201, {
+        "excursion_id" => "exc-h",
+        "participant_id" => "p-self",
+        "join_code" => "K7M9PX",
+        "session_token" => "tok-h",
+    });
+
+    // 1. Negative GPS course (-90° West) normalizes to 270° in sync payload.
+    clock.timerMs = 2000;
+    ctrl.onPosition(37.7749d, -122.4194d, 100.0d, 0.0d, -90.0d);
+    ctrl.syncNow();
+    var payload1 = transport.last()["payload"] as Dictionary;
+    var pos1 = payload1["position"] as Dictionary;
+    Test.assertEqual(270.0d, pos1["heading_deg"]);
+
+    // 2. Failed sync response (400 / network error) must NOT commit _lastSentSample.
+    transport.respondLast(400, { "error" => "invalid_position" });
+    clock.timerMs = 5000;
+    ctrl.syncNow();
+    var payloadRetry = transport.last()["payload"] as Dictionary;
+    Test.assert(payloadRetry["position"] != null);
+
+    // Network error (-104) also keeps _lastSentSample uncommitted.
+    transport.respondLast(-104, null);
+    clock.timerMs = 6000;
+    ctrl.syncNow();
+    var payloadRetry2 = transport.last()["payload"] as Dictionary;
+    Test.assert(payloadRetry2["position"] != null);
+
+    // 3. Before onHeading fires, Position.Info heading provides fallback heading (180° South, not 0° North).
+    // Place target due South (bearing 180°), so relative bearing should be 0°!
+    ctrl.onPosition(37.7749d, -122.4194d, 100.0d, 0.0d, 180.0d);
+    transport.respondLast(200, {
+        "revision" => 2,
+        "unchanged" => false,
+        "join_code" => "K7M9PX",
+        "participants" => [
+            { "participant_id" => "p-self", "display_name" => "Alex", "is_host" => true },
+            { "participant_id" => "p-south", "display_name" => "South", "is_host" => false },
+        ],
+        "positions" => [
+            { "target_id" => "p-south", "lat" => 37.7649, "lng" => -122.4194, "server_received_at" => "2026-12-23T10:00:00Z" },
+        ],
+    });
+    var tFallback = ctrl.getFocusedTarget() as LodestarCore.TargetView;
+    Test.assert(tFallback.relativeBearingDeg != null);
+    var relFallback = tFallback.relativeBearingDeg as Double;
+    Test.assert(relFallback > -1.0d && relFallback < 1.0d);
+
+    // Immediate stationary sync after 200 OK omits position because sample committed.
+    clock.timerMs = 7000;
+    ctrl.syncNow();
+    var payloadCommitted = transport.last()["payload"] as Dictionary;
+    Test.assert(payloadCommitted["position"] == null);
+
+    // Once onHeading fires, magnetometer heading takes over when stationary (90° East -> South is +90° right).
+    ctrl.onHeading(90.0d);
+    var tMag = ctrl.getFocusedTarget() as LodestarCore.TargetView;
+    Test.assert(tMag.relativeBearingDeg != null);
+    var relMag = tMag.relativeBearingDeg as Double;
+    Test.assert(relMag > 89.0d && relMag < 91.0d);
+
+    // Passing null courseDeg clears stale _gpsCourseDeg so next sync omits heading_deg.
+    clock.timerMs = 40000;
+    ctrl.onPosition(37.7749d, -122.4194d, 100.0d, 5.0d, null);
+    ctrl.syncNow();
+    var payloadCleared = transport.last()["payload"] as Dictionary;
+    var posCleared = payloadCleared["position"] as Dictionary;
+    Test.assert(posCleared["heading_deg"] == null);
+    // And even at speed >= 1.39 m/s, with cleared _gpsCourseDeg, heading stays on magnetometer (90°).
+    var tAfterClear = ctrl.getFocusedTarget() as LodestarCore.TargetView;
+    var relAfterClear = tAfterClear.relativeBearingDeg as Double;
+    Test.assert(relAfterClear > 89.0d && relAfterClear < 91.0d);
+    return true;
+}

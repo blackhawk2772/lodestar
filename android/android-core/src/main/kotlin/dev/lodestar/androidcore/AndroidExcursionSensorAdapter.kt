@@ -8,21 +8,31 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.OnNmeaMessageListener
+import android.location.altitude.AltitudeConverter
+import android.os.Build
 import android.os.SystemClock
+import android.view.Display
+import android.view.Surface
 import androidx.core.content.ContextCompat
 import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.GeoPoint
+import dev.lodestar.shared.Geospatial
 import dev.lodestar.shared.GpsRequestProfile
 import dev.lodestar.shared.MagnetometerAccuracy
+import dev.lodestar.shared.NmeaGgaParser
+import dev.lodestar.shared.OrientationHeadingMath
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared Android adapter isolating [SensorManager] rotation-vector heading, magnetometer
- * accuracy, [GeomagneticField] declination, and [LocationManager] GPS streaming behind
- * `:shared`'s [DeviceSensorEvent] seam for both `:app` and `:wear`.
+ * accuracy, [GeomagneticField] declination, MSL altitude resolution, and [LocationManager]
+ * GPS streaming behind `:shared`'s [DeviceSensorEvent] seam for both `:app` and `:wear`.
  */
 class AndroidExcursionSensorAdapter(
     private val context: Context,
@@ -30,14 +40,26 @@ class AndroidExcursionSensorAdapter(
 ) {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private val displayManager = context.getSystemService(DisplayManager::class.java)
 
     private val rotationMatrix = FloatArray(9)
-    private val orientation = FloatArray(3)
 
     private var sensorsRegistered = false
     private var locationRegistered = false
+    private var nmeaRegistered = false
     private var lastReportedAccuracy: MagnetometerAccuracy? = null
     private var activeProfile: GpsRequestProfile? = null
+
+    @Volatile
+    private var cachedGeoidSeparationMeters: Double? = null
+
+    private val altitudeConverterWarmupStarted = AtomicBoolean(false)
+    private val api34AltitudeConverter: Any? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            AltitudeConverter()
+        } else {
+            null
+        }
 
     private val sensorListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -48,10 +70,16 @@ class AndroidExcursionSensorAdapter(
             }
 
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-            SensorManager.getOrientation(rotationMatrix, orientation)
+            val displayRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                ?: Surface.ROTATION_0
+            val azimuthDeg = OrientationHeadingMath.azimuthDegreesFromRotationMatrix(
+                rotationMatrix = rotationMatrix,
+                displayRotationQuarterTurns = displayRotation,
+            ) ?: return
+
             onSensorEvent(
                 DeviceSensorEvent.MagneticHeading(
-                    magneticAzimuthDeg = Math.toDegrees(orientation[0].toDouble()),
+                    magneticAzimuthDeg = azimuthDeg,
                     elapsedRealtimeMs = SystemClock.elapsedRealtime(),
                 ),
             )
@@ -67,6 +95,13 @@ class AndroidExcursionSensorAdapter(
     }
 
     private val locationListener = LocationListener { loc -> emitLocation(loc) }
+
+    private val nmeaListener = OnNmeaMessageListener { message, _ ->
+        val geoidSep = NmeaGgaParser.parseGeoidSeparationMeters(message)
+        if (geoidSep != null) {
+            cachedGeoidSeparationMeters = geoidSep
+        }
+    }
 
     fun start(profile: GpsRequestProfile? = null) {
         if (!sensorsRegistered) {
@@ -90,7 +125,7 @@ class AndroidExcursionSensorAdapter(
         }
 
         if (profile != null) activeProfile = profile
-        startLocationUpdates()
+        startLocationUpdates(emitLastKnown = true)
     }
 
     fun updateLocationProfile(profile: GpsRequestProfile) {
@@ -99,7 +134,7 @@ class AndroidExcursionSensorAdapter(
         if (locationRegistered && hasLocationPermission(context)) {
             runCatching { locationManager.removeUpdates(locationListener) }
             locationRegistered = false
-            startLocationUpdates()
+            startLocationUpdates(emitLastKnown = false)
         }
     }
 
@@ -113,17 +148,25 @@ class AndroidExcursionSensorAdapter(
             runCatching { locationManager.removeUpdates(locationListener) }
             locationRegistered = false
         }
+        if (nmeaRegistered) {
+            runCatching { locationManager.removeNmeaListener(nmeaListener) }
+            nmeaRegistered = false
+        }
+        cachedGeoidSeparationMeters = null
+        altitudeConverterWarmupStarted.set(false)
     }
 
     @Suppress("MissingPermission")
-    private fun startLocationUpdates() {
+    private fun startLocationUpdates(emitLastKnown: Boolean) {
         if (locationRegistered) return
-        val lastKnown = runCatching {
-            locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-        }.getOrNull()
-        if (lastKnown != null) {
-            emitLocation(lastKnown)
+        if (emitLastKnown) {
+            val lastKnown = runCatching {
+                locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            }.getOrNull()
+            if (lastKnown != null && isFreshAcceptableLastKnown(lastKnown)) {
+                emitLocation(lastKnown)
+            }
         }
 
         val minIntervalMs = activeProfile?.minIntervalMs ?: 4_000L
@@ -151,14 +194,94 @@ class AndroidExcursionSensorAdapter(
             }
         }
         locationRegistered = true
+
+        registerNmeaListenerIfPermitted()
+    }
+
+    @Suppress("MissingPermission")
+    private fun registerNmeaListenerIfPermitted() {
+        if (nmeaRegistered) return
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val registered = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                locationManager.addNmeaListener(
+                    ContextCompat.getMainExecutor(context),
+                    nmeaListener,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                locationManager.addNmeaListener(nmeaListener)
+            }
+        }.getOrDefault(false)
+        if (registered) {
+            nmeaRegistered = true
+        }
+    }
+
+    private fun isFreshAcceptableLastKnown(loc: Location): Boolean {
+        if (loc.hasAccuracy() && loc.accuracy > MAX_ACCEPTABLE_ACCURACY_METERS) return false
+        if (loc.elapsedRealtimeNanos <= 0L) return false
+        val ageMs = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
+        return ageMs in 0L..MAX_LAST_KNOWN_AGE_MS
+    }
+
+    private fun resolveMslAltitudeMeters(loc: Location): Double? {
+        if (!loc.hasAltitude() || !loc.altitude.isFinite()) return null
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val converter = api34AltitudeConverter as? AltitudeConverter
+            if (!loc.hasMslAltitude() && converter != null) {
+                val converted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    runCatching {
+                        converter.tryAddMslAltitudeToLocation(loc)
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+                if (!converted && altitudeConverterWarmupStarted.compareAndSet(false, true)) {
+                    val sampleCopy = Location(loc)
+                    val appContext = context.applicationContext
+                    Thread {
+                        runCatching {
+                            converter.addMslAltitudeToLocation(appContext, sampleCopy)
+                            if (sampleCopy.hasMslAltitude()) {
+                                val offset = sampleCopy.altitude - sampleCopy.mslAltitudeMeters
+                                if (offset.isFinite()) {
+                                    cachedGeoidSeparationMeters = offset
+                                }
+                            }
+                        }.onFailure { altitudeConverterWarmupStarted.set(false) }
+                    }.start()
+                }
+            }
+            if (loc.hasMslAltitude()) {
+                val msl = loc.mslAltitudeMeters
+                if (msl.isFinite()) return msl
+            }
+        }
+
+        val geoidSep = cachedGeoidSeparationMeters ?: return null
+        val msl = loc.altitude - geoidSep
+        return if (msl.isFinite()) msl else null
     }
 
     private fun emitLocation(loc: Location) {
+        if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) return
+        if (loc.latitude !in -90.0..90.0 || loc.longitude !in -180.0..180.0) return
+        if (loc.hasAccuracy() && loc.accuracy > MAX_ACCEPTABLE_ACCURACY_METERS) return
+
+        val mslAltMeters = resolveMslAltitudeMeters(loc)
         val fieldTimeMs = if (loc.time > 0L) loc.time else System.currentTimeMillis()
         val declination = GeomagneticField(
             loc.latitude.toFloat(),
             loc.longitude.toFloat(),
-            loc.altitude.toFloat(),
+            (mslAltMeters ?: 0.0).toFloat(),
             fieldTimeMs,
         ).declination.toDouble()
 
@@ -168,16 +291,30 @@ class AndroidExcursionSensorAdapter(
             SystemClock.elapsedRealtime()
         }
 
+        val normalizedCourseDeg = if (loc.hasBearing() && loc.bearing.isFinite()) {
+            Geospatial.normalizeDegrees360(loc.bearing.toDouble())
+        } else {
+            null
+        }
+
         onSensorEvent(
             DeviceSensorEvent.PositionFix(
                 position = GeoPoint(
                     latDeg = loc.latitude,
                     lngDeg = loc.longitude,
-                    altMeters = if (loc.hasAltitude()) loc.altitude else null,
+                    altMeters = mslAltMeters,
                 ),
-                accuracyMeters = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
-                courseDeg = if (loc.hasBearing()) loc.bearing.toDouble() else null,
-                speedMps = if (loc.hasSpeed()) loc.speed.toDouble() else null,
+                accuracyMeters = if (loc.hasAccuracy() && loc.accuracy.isFinite()) {
+                    loc.accuracy.toDouble()
+                } else {
+                    null
+                },
+                courseDeg = normalizedCourseDeg,
+                speedMps = if (loc.hasSpeed() && loc.speed.isFinite()) {
+                    loc.speed.toDouble().coerceAtLeast(0.0)
+                } else {
+                    null
+                },
                 declinationDeg = declination,
                 recordedAtIso = Instant.ofEpochMilli(fieldTimeMs).toString(),
                 elapsedRealtimeMs = monotonicMs,
@@ -186,6 +323,9 @@ class AndroidExcursionSensorAdapter(
     }
 
     companion object {
+        private const val MAX_LAST_KNOWN_AGE_MS = 60_000L
+        private const val MAX_ACCEPTABLE_ACCURACY_METERS = 150f
+
         fun hasLocationPermission(context: Context): Boolean =
             ContextCompat.checkSelfPermission(
                 context,

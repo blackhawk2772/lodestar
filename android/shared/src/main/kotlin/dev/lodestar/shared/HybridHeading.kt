@@ -58,7 +58,7 @@ class HybridHeadingController(
     private val highSpeedThresholdMps: Double = 2.0,
     private val smoothingAlpha: Double = 0.25,
     private val weightSmoothingAlpha: Double = 0.35,
-    private val gpsCourseStaleMs: Long = 5_000L,
+    private val gpsCourseStaleMs: Long = 10_000L,
 ) {
     init {
         require(lowSpeedThresholdMps.isFinite() && lowSpeedThresholdMps >= 0.0) {

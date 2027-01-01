@@ -110,9 +110,9 @@ object Geospatial {
     fun formatElevationDelta(deltaMeters: Double): String {
         val rounded = deltaMeters.roundToInt()
         return when {
-            rounded > 0 -> "+$rounded m"
-            rounded < 0 -> "-${abs(rounded)} m"
-            else -> "0 m"
+            rounded > 0 -> "▲ $rounded m"
+            rounded < 0 -> "▼ ${abs(rounded)} m"
+            else -> "↕ 0 m"
         }
     }
 
