@@ -1,0 +1,48 @@
+name: Backend Health Check
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  health-check:
+    name: Verify backend /healthz (200) and private /metrics (404)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check public healthz endpoint and JSON status
+        run: |
+          set -euo pipefail
+          body="$(curl --silent --show-error --retry 3 --retry-delay 5 --max-time 10 \
+            --write-out "\n%{http_code}" \
+            "https://lodestar-backend.fly.dev/healthz")"
+          status="$(echo "${body}" | tail -n 1)"
+          payload="$(echo "${body}" | sed '$d')"
+          echo "/healthz HTTP ${status}: ${payload}"
+          if [[ "${status}" != "200" ]]; then
+            echo "ERROR: Expected HTTP 200 from /healthz, got ${status}" >&2
+            exit 1
+          fi
+          PAYLOAD="${payload}" python3 -c '
+          import json, os, sys
+          data = json.loads(os.environ["PAYLOAD"])
+          if data.get("status") != "ok":
+              print(f"ERROR: Unexpected /healthz payload: {data}", file=sys.stderr)
+              sys.exit(1)
+          '
+
+      - name: Verify /metrics is not publicly accessible
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --retry 3 --retry-delay 5 --max-time 10 \
+            --output /dev/null --write-out "%{http_code}" \
+            "https://lodestar-backend.fly.dev/metrics")"
+          echo "/metrics HTTP ${status}"
+          if [[ "${status}" != "404" ]]; then
+            echo "ERROR: Expected HTTP 404 from public /metrics, got ${status}" >&2
+            exit 1
+          fi

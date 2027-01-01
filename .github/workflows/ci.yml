@@ -90,8 +90,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Run simulated peer unit tests
-        run: PYTHONPATH=scripts python3 -m unittest scripts/test_sim_peer.py
+      - name: Run Python script unit tests
+        run: PYTHONPATH=scripts python3 -m unittest scripts/test_sim_peer.py scripts/test_export_daily_metrics.py
 
   watches:
     name: Watches (Zepp OS tests, Garmin XML & scripts)
