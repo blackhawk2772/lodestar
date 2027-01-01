@@ -38,18 +38,20 @@ class PositionFilter(
             return position
         }
 
-        val dtSec = ((elapsedRealtimeMs - lastElapsedMs) / 1_000.0).coerceAtLeast(0.0)
-        if (dtSec > 0.0) {
-            val jumpMeters = Geospatial.distanceMeters(GeoPoint(latDeg, lngDeg), position)
-            val impliedSpeedMps = jumpMeters / dtSec
-            if (jumpMeters >= minTeleportDistanceMeters && impliedSpeedMps > maxPlausibleSpeedMps) {
-                consecutiveRejections += 1
-                if (consecutiveRejections < maxConsecutiveRejections) {
-                    return null
-                }
-                initializeTo(position, sigma, elapsedRealtimeMs)
-                return position
+        if (elapsedRealtimeMs < lastElapsedMs) {
+            return null
+        }
+        val dtSec = (elapsedRealtimeMs - lastElapsedMs) / 1_000.0
+        val jumpMeters = Geospatial.distanceMeters(GeoPoint(latDeg, lngDeg), position)
+        if (jumpMeters >= minTeleportDistanceMeters &&
+            (dtSec == 0.0 || (jumpMeters / dtSec) > maxPlausibleSpeedMps)
+        ) {
+            consecutiveRejections += 1
+            if (consecutiveRejections < maxConsecutiveRejections) {
+                return null
             }
+            initializeTo(position, sigma, elapsedRealtimeMs)
+            return position
         }
 
         consecutiveRejections = 0
@@ -68,7 +70,7 @@ class PositionFilter(
         val r = sigma * sigma
         val gain = varianceM2 / (varianceM2 + r)
         latDeg += gain * (position.latDeg - latDeg)
-        lngDeg = wrapLongitude(lngDeg + gain * shortestLngDelta(lngDeg, position.lngDeg))
+        lngDeg = wrapLongitude(lngDeg + gain * Geospatial.relativeBearingDegrees(position.lngDeg, lngDeg))
         varianceM2 = (1.0 - gain) * varianceM2
         lastElapsedMs = elapsedRealtimeMs
 
@@ -100,13 +102,6 @@ class PositionFilter(
     private fun normalizeAccuracy(accuracyMeters: Double?): Double {
         val raw = accuracyMeters?.takeIf { it.isFinite() && it > 0.0 } ?: defaultAccuracyMeters
         return raw.coerceIn(minAccuracyMeters, maxAccuracyMeters)
-    }
-
-    private fun shortestLngDelta(fromLng: Double, toLng: Double): Double {
-        var delta = (toLng - fromLng) % 360.0
-        if (delta > 180.0) delta -= 360.0
-        if (delta <= -180.0) delta += 360.0
-        return delta
     }
 
     private fun wrapLongitude(lng: Double): Double {

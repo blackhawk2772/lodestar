@@ -580,6 +580,21 @@ class ExcursionControllerTest {
         assertEquals(origin, controller.state.value.selfPosition)
         assertEquals(HeadingSource.MAGNETOMETER, controller.state.value.headingSource)
         assertTrue(syncBodies.none { it.contains("37.7794") })
+
+        // Leaving an Excursion resets positionFilter so a fresh distant Position is accepted verbatim.
+        controller.leaveExcursion()
+        runCurrent()
+        val relocated = GeoPoint(latDeg = 40.7128, lngDeg = -74.0060)
+        controller.onSensorEvent(
+            DeviceSensorEvent.PositionFix(
+                position = relocated,
+                accuracyMeters = 5.0,
+                speedMps = 0.0,
+                recordedAtIso = "2023-11-14T22:13:25Z",
+                elapsedRealtimeMs = 4_000L,
+            ),
+        )
+        assertEquals(relocated, controller.state.value.selfPosition)
         controller.dispose()
     }
 }

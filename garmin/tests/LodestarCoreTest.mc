@@ -487,7 +487,7 @@ function testGarminDoublePrecisionQualityGateAndTeleportFilter(logger as Test.Lo
     Test.assertEqual(37.7749d, posCold["lat"]);
     transport.respondLast(200, { "revision" => 1, "unchanged" => true });
 
-    // QUALITY_GOOD establishes lock at t=2000; QUALITY_POOR at t=5000 (10m away) is ignored.
+    // QUALITY_GOOD establishes lock at t=2000; QUALITY_POOR at t=5000 (~67m away) is ignored.
     clock.timerMs = 2000;
     ctrl.onPositionWithQuality(37.7749d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
     clock.timerMs = 5000;
@@ -497,17 +497,17 @@ function testGarminDoublePrecisionQualityGateAndTeleportFilter(logger as Test.Lo
     Test.assert(posAfterPoor == null);
     transport.respondLast(200, { "revision" => 1, "unchanged" => true });
 
-    // Multipath teleport (~500m in 2s) is dropped on attempts 1 & 2, accepted on 3 (escape hatch).
-    clock.timerMs = 4000;
+    // Multipath teleport (~500m in 4-5s) is dropped on attempts 1 & 2, accepted on 3 (escape hatch).
+    clock.timerMs = 6000;
     ctrl.onPositionWithQuality(37.7794d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
-    clock.timerMs = 5000;
+    clock.timerMs = 7000;
     ctrl.onPositionWithQuality(37.7794d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
     ctrl.syncNow();
     var posDropped = (transport.last()["payload"] as Dictionary)["position"];
     Test.assert(posDropped == null);
     transport.respondLast(200, { "revision" => 1, "unchanged" => true });
 
-    clock.timerMs = 6000;
+    clock.timerMs = 8000;
     ctrl.onPositionWithQuality(37.7794d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
     ctrl.syncNow();
     var posEscaped = (transport.last()["payload"] as Dictionary)["position"] as Dictionary;

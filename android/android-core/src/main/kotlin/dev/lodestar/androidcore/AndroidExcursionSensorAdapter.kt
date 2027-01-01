@@ -24,7 +24,7 @@ import dev.lodestar.shared.DeviceSensorEvent
 import dev.lodestar.shared.GeoPoint
 import dev.lodestar.shared.Geospatial
 import dev.lodestar.shared.GpsRequestProfile
-import dev.lodestar.shared.LocationFixGate
+import dev.lodestar.shared.PositionAccuracyGate
 import dev.lodestar.shared.MagnetometerAccuracy
 import dev.lodestar.shared.NmeaGgaParser
 import dev.lodestar.shared.OrientationHeadingMath
@@ -51,7 +51,7 @@ class AndroidExcursionSensorAdapter(
     private var nmeaRegistered = false
     private var lastReportedAccuracy: MagnetometerAccuracy? = null
     private var activeProfile: GpsRequestProfile? = null
-    private val locationFixGate = LocationFixGate()
+    private val positionAccuracyGate = PositionAccuracyGate()
 
     @Volatile
     private var cachedGeoidSeparationMeters: Double? = null
@@ -157,25 +157,26 @@ class AndroidExcursionSensorAdapter(
         }
         cachedGeoidSeparationMeters = null
         altitudeConverterWarmupStarted.set(false)
-        locationFixGate.reset()
+        positionAccuracyGate.reset()
     }
 
     @Suppress("MissingPermission")
     private fun startLocationUpdates(emitLastKnown: Boolean) {
         if (locationRegistered) return
         if (emitLastKnown) {
-            val lastKnown = runCatching {
-                val fusedLastKnown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    runCatching { locationManager.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }
-                        .getOrNull()
-                } else {
-                    null
+            val candidateProviders = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    add(LocationManager.FUSED_PROVIDER)
                 }
-                fusedLastKnown
-                    ?: locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                    ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            }.getOrNull()
-            if (lastKnown != null && isFreshAcceptableLastKnown(lastKnown)) {
+                add(LocationManager.GPS_PROVIDER)
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+            val lastKnown = candidateProviders.firstNotNullOfOrNull { provider ->
+                runCatching { locationManager.getLastKnownLocation(provider) }
+                    .getOrNull()
+                    ?.takeIf(::isFreshAcceptableLastKnown)
+            }
+            if (lastKnown != null) {
                 emitLocation(lastKnown)
             }
         }
@@ -259,7 +260,11 @@ class AndroidExcursionSensorAdapter(
     }
 
     private fun isFreshAcceptableLastKnown(loc: Location): Boolean {
-        if (loc.hasAccuracy() && loc.accuracy > MAX_ACCEPTABLE_ACCURACY_METERS) return false
+        if (loc.hasAccuracy() &&
+            (!loc.accuracy.isFinite() || loc.accuracy < 0f || loc.accuracy > PositionAccuracyGate.MAX_COLD_START_ACCURACY_METERS)
+        ) {
+            return false
+        }
         if (loc.elapsedRealtimeNanos <= 0L) return false
         val ageMs = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
         return ageMs in 0L..MAX_LAST_KNOWN_AGE_MS
@@ -315,7 +320,7 @@ class AndroidExcursionSensorAdapter(
         } else {
             SystemClock.elapsedRealtime()
         }
-        if (!locationFixGate.shouldAccept(accuracyMeters, monotonicMs)) return
+        if (!positionAccuracyGate.shouldAccept(accuracyMeters, monotonicMs)) return
 
         val mslAltMeters = resolveMslAltitudeMeters(loc)
         val fieldTimeMs = if (loc.time > 0L) loc.time else System.currentTimeMillis()
@@ -355,7 +360,6 @@ class AndroidExcursionSensorAdapter(
 
     companion object {
         private const val MAX_LAST_KNOWN_AGE_MS = 60_000L
-        private const val MAX_ACCEPTABLE_ACCURACY_METERS = 150f
 
         fun hasLocationPermission(context: Context): Boolean =
             ContextCompat.checkSelfPermission(

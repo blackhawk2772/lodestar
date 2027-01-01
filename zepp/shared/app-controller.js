@@ -94,39 +94,49 @@ export function createZeppAppController({
     if (!raw || typeof raw.lat !== "number" || typeof raw.lng !== "number") return;
     const nowMs = nowEpochMsProvider();
     const elapsedMs = typeof raw.elapsed_ms === "number" ? raw.elapsed_ms : nowMs;
-    let speedMps = typeof raw.speed_mps === "number" && Number.isFinite(raw.speed_mps) ? raw.speed_mps : null;
-    let headingDeg = typeof raw.heading_deg === "number" && Number.isFinite(raw.heading_deg) ? raw.heading_deg : null;
-
-    if (lastGeoSample && elapsedMs > lastGeoSample.elapsed_ms) {
-      const dtSec = (elapsedMs - lastGeoSample.elapsed_ms) / 1000.0;
-      const distM = distanceMeters(lastGeoSample, raw);
-      if (speedMps === null) {
-        speedMps = distM / dtSec;
-      }
-      if (headingDeg === null && distM >= 1.0) {
-        headingDeg = bearingDegrees(lastGeoSample, raw);
-      }
-    }
+    const hasExplicitSpeed = typeof raw.speed_mps === "number" && Number.isFinite(raw.speed_mps);
+    const hasExplicitHeading = typeof raw.heading_deg === "number" && Number.isFinite(raw.heading_deg);
 
     const candidate = {
       lat: raw.lat,
       lng: raw.lng,
       alt_m: typeof raw.alt_m === "number" ? raw.alt_m : undefined,
-      heading_deg: headingDeg !== null ? headingDeg : undefined,
+      heading_deg: hasExplicitHeading ? raw.heading_deg : undefined,
       accuracy_m: typeof raw.accuracy_m === "number" ? raw.accuracy_m : undefined,
-      speed_mps: speedMps !== null ? speedMps : 0,
+      speed_mps: hasExplicitSpeed ? raw.speed_mps : undefined,
       recorded_at: raw.recorded_at || new Date(nowMs).toISOString(),
       elapsed_ms: elapsedMs,
     };
+    const prevSample = lastGeoSample;
     const filtered = positionFilter.filter(candidate);
     if (!filtered) return;
 
-    lastGeoSample = filtered;
+    // Derive fallback speed and course only from the filtered Position delta so
+    // raw jitter cannot inflate Kalman process noise or flip magnetometer heading.
+    let speedMps = hasExplicitSpeed ? raw.speed_mps : 0;
+    let headingDeg = hasExplicitHeading ? raw.heading_deg : undefined;
+    if (prevSample && elapsedMs > prevSample.elapsed_ms) {
+      const dtSec = (elapsedMs - prevSample.elapsed_ms) / 1000.0;
+      const distM = distanceMeters(prevSample, filtered);
+      if (!hasExplicitSpeed) {
+        speedMps = distM / dtSec;
+      }
+      if (!hasExplicitHeading && distM >= 1.0) {
+        headingDeg = bearingDegrees(prevSample, filtered);
+      }
+    }
 
-    engine.onPosition(filtered);
+    const pos = {
+      ...filtered,
+      speed_mps: speedMps,
+      heading_deg: headingDeg,
+    };
+    lastGeoSample = pos;
+
+    engine.onPosition(pos);
     if (recorder.isRecording) {
       recorder.recordPoint();
-      workoutPort.recordPosition(filtered);
+      workoutPort.recordPosition(pos);
     }
     notify();
   }

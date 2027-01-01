@@ -4,30 +4,30 @@ import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class LocationFixGateTest {
+class PositionAccuracyGateTest {
 
     @Test
-    fun acceptsSharpFixesAndRejectsCoarseFixesWithinRetentionWindow() {
-        val gate = LocationFixGate(
+    fun acceptsSharpPositionsAndRejectsCoarsePositionsWithinRetentionWindow() {
+        val gate = PositionAccuracyGate(
             goodAccuracyMeters = 35.0,
             maxColdStartAccuracyMeters = 150.0,
-            goodFixRetentionMs = 20_000L,
+            goodAccuracyRetentionMs = 20_000L,
         )
 
         assertTrue(gate.shouldAccept(accuracyMeters = 8.0, elapsedRealtimeMs = 1_000L))
-        // Coarse fix (35.1..150 m) rejected while sharp fix is fresh (<= 20 s).
+        // Coarse Position (35.1..150 m) rejected while sharp lock is fresh (<= 20 s).
         assertFalse(gate.shouldAccept(accuracyMeters = 35.1, elapsedRealtimeMs = 5_000L))
         assertFalse(gate.shouldAccept(accuracyMeters = 120.0, elapsedRealtimeMs = 21_000L))
-        // After > 20 s without a sharp fix, coarse fix <= 150 m is allowed again.
+        // After > 20 s without a sharp Position, coarse <= 150 m is allowed again.
         assertTrue(gate.shouldAccept(accuracyMeters = 120.0, elapsedRealtimeMs = 21_001L))
-        // Sharp fix at boundary 35.0 m is accepted and refreshes retention window.
+        // Sharp Position at boundary 35.0 m is accepted and refreshes retention window.
         assertTrue(gate.shouldAccept(accuracyMeters = 35.0, elapsedRealtimeMs = 25_000L))
         assertFalse(gate.shouldAccept(accuracyMeters = 60.0, elapsedRealtimeMs = 30_000L))
     }
 
     @Test
     fun allowsCoarseOrMissingAccuracyDuringColdStartOnly() {
-        val gate = LocationFixGate()
+        val gate = PositionAccuracyGate()
 
         assertTrue(gate.shouldAccept(accuracyMeters = 140.0, elapsedRealtimeMs = 1_000L))
         assertTrue(gate.shouldAccept(accuracyMeters = null, elapsedRealtimeMs = 2_000L))
@@ -39,7 +39,7 @@ class LocationFixGateTest {
 
     @Test
     fun alwaysRejectsInvalidOrOverCeilingAccuracy() {
-        val gate = LocationFixGate()
+        val gate = PositionAccuracyGate()
 
         assertFalse(gate.shouldAccept(accuracyMeters = 150.1, elapsedRealtimeMs = 1_000L))
         assertFalse(gate.shouldAccept(accuracyMeters = -1.0, elapsedRealtimeMs = 2_000L))
@@ -50,7 +50,7 @@ class LocationFixGateTest {
 
     @Test
     fun rejectsOutOfOrderOrDuplicateMonotonicTimestamps() {
-        val gate = LocationFixGate()
+        val gate = PositionAccuracyGate()
 
         assertTrue(gate.shouldAccept(accuracyMeters = 5.0, elapsedRealtimeMs = 10_000L))
         assertFalse(gate.shouldAccept(accuracyMeters = 4.0, elapsedRealtimeMs = 10_000L))
@@ -60,7 +60,7 @@ class LocationFixGateTest {
 
     @Test
     fun resetClearsRetentionAndTimestampState() {
-        val gate = LocationFixGate()
+        val gate = PositionAccuracyGate()
 
         assertTrue(gate.shouldAccept(accuracyMeters = 5.0, elapsedRealtimeMs = 50_000L))
         assertFalse(gate.shouldAccept(accuracyMeters = 90.0, elapsedRealtimeMs = 51_000L))

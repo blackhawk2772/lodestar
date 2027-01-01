@@ -367,5 +367,13 @@ describe("Ticket 04: Zepp OS teleport rejection and accuracy-weighted Kalman pos
     filter.filter({ lat: 0, lng: 179.9999, accuracy_m: 5, speed_mps: 5, elapsed_ms: 1000 });
     const wrapped = filter.filter({ lat: 0, lng: -179.9999, accuracy_m: 5, speed_mps: 5, elapsed_ms: 6000 });
     assert.ok(Math.abs(wrapped.lng) > 179.9, `Expected lng near +/-180, got ${wrapped.lng}`);
+
+    // Out-of-order timestamp is rejected without rewinding; reset() clears pending rejections.
+    assert.equal(filter.filter({ lat: 0, lng: -179.999, accuracy_m: 5, speed_mps: 5, elapsed_ms: 5000 }), null);
+    assert.equal(filter.filter({ lat: 10, lng: 10, accuracy_m: 5, speed_mps: 0, elapsed_ms: 7000 }), null);
+    filter.reset();
+    const afterReset = filter.filter({ lat: 40, lng: -74, accuracy_m: 5, speed_mps: 0, elapsed_ms: 100 });
+    assert.equal(afterReset.lat, 40);
+    assert.equal(afterReset.lng, -74);
   });
 });

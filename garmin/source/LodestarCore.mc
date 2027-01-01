@@ -269,7 +269,7 @@ module LodestarCore {
     }
 
     function shouldAcceptQuality(quality as Number?, nowMs as Number, lastGoodQualityMs as Number?) as Boolean {
-        if (quality == null || quality == QUALITY_NOT_AVAILABLE || quality == QUALITY_LAST_KNOWN) {
+        if (quality == null || quality < QUALITY_POOR) {
             return false;
         }
         if (quality >= QUALITY_USABLE) {
@@ -290,11 +290,14 @@ module LodestarCore {
         newMs as Number
     ) as Boolean {
         var dtMs = newMs - prevMs;
-        if (dtMs <= 0) {
-            return false;
+        if (dtMs < 0) {
+            return true;
+        }
+        var jumpM = distanceMeters(prevLat, prevLng, newLat, newLng);
+        if (dtMs == 0) {
+            return jumpM >= MIN_TELEPORT_DISTANCE_M;
         }
         var dtSec = dtMs.toDouble() / 1000.0d;
-        var jumpM = distanceMeters(prevLat, prevLng, newLat, newLng);
         return jumpM >= MIN_TELEPORT_DISTANCE_M && (jumpM / dtSec) > MAX_PLAUSIBLE_SPEED_MPS;
     }
 

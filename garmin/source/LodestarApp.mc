@@ -56,30 +56,27 @@ class LodestarApp extends Application.AppBase {
     }
 
     private function enableBestLocationEvents() as Void {
+        var selectedConfig = null;
         if (Position has :hasConfigurationSupport) {
-            var options = {
-                :acquisitionType => Position.LOCATION_CONTINUOUS,
-            };
             if ((Position has :CONFIGURATION_SAT_IQ) &&
                 Position.hasConfigurationSupport(Position.CONFIGURATION_SAT_IQ)) {
-                options[:configuration] = Position.CONFIGURATION_SAT_IQ;
-                Position.enableLocationEvents(options, method(:onPosition));
-                return;
-            }
-            if ((Position has :CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5) &&
+                selectedConfig = Position.CONFIGURATION_SAT_IQ;
+            } else if ((Position has :CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5) &&
                 Position.hasConfigurationSupport(Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5)) {
-                options[:configuration] = Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5;
-                Position.enableLocationEvents(options, method(:onPosition));
-                return;
-            }
-            if ((Position has :CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1) &&
+                selectedConfig = Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5;
+            } else if ((Position has :CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1) &&
                 Position.hasConfigurationSupport(Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1)) {
-                options[:configuration] = Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1;
-                Position.enableLocationEvents(options, method(:onPosition));
-                return;
+                selectedConfig = Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1;
             }
         }
-        Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPosition));
+        if (selectedConfig != null) {
+            Position.enableLocationEvents({
+                :acquisitionType => Position.LOCATION_CONTINUOUS,
+                :configuration => selectedConfig,
+            }, method(:onPosition));
+        } else {
+            Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPosition));
+        }
     }
 
     function stopSensors() as Void {

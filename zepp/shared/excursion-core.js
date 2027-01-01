@@ -187,13 +187,6 @@ export function createPositionFilter({
     return Math.min(maxAccuracyMeters, Math.max(minAccuracyMeters, raw));
   }
 
-  function shortestLngDelta(fromLng, toLng) {
-    let delta = (toLng - fromLng) % 360.0;
-    if (delta > 180.0) delta -= 360.0;
-    if (delta <= -180.0) delta += 360.0;
-    return delta;
-  }
-
   function wrapLongitude(value) {
     let wrapped = (((value + 180.0) % 360.0) + 360.0) % 360.0 - 180.0;
     if (wrapped === -180.0) wrapped = 180.0;
@@ -222,17 +215,18 @@ export function createPositionFilter({
         return { ...sample };
       }
 
-      const dtSec = Math.max(0, (elapsedMs - lastElapsedMs) / 1000.0);
-      if (dtSec > 0) {
-        const jumpMeters = distanceMeters({ lat, lng }, sample);
-        if (jumpMeters >= minTeleportDistanceMeters && jumpMeters / dtSec > maxPlausibleSpeedMps) {
-          consecutiveRejections += 1;
-          if (consecutiveRejections < maxConsecutiveRejections) {
-            return null;
-          }
-          initializeTo(sample, sigma, elapsedMs);
-          return { ...sample };
+      if (elapsedMs < lastElapsedMs) {
+        return null;
+      }
+      const dtSec = (elapsedMs - lastElapsedMs) / 1000.0;
+      const jumpMeters = distanceMeters({ lat, lng }, sample);
+      if (jumpMeters >= minTeleportDistanceMeters && (dtSec === 0 || jumpMeters / dtSec > maxPlausibleSpeedMps)) {
+        consecutiveRejections += 1;
+        if (consecutiveRejections < maxConsecutiveRejections) {
+          return null;
         }
+        initializeTo(sample, sigma, elapsedMs);
+        return { ...sample };
       }
 
       consecutiveRejections = 0;
@@ -253,7 +247,7 @@ export function createPositionFilter({
       const r = sigma * sigma;
       const gain = varianceM2 / (varianceM2 + r);
       lat += gain * (sample.lat - lat);
-      lng = wrapLongitude(lng + gain * shortestLngDelta(lng, sample.lng));
+      lng = wrapLongitude(lng + gain * relativeBearingDegrees(sample.lng, lng));
       varianceM2 = (1.0 - gain) * varianceM2;
       lastElapsedMs = elapsedMs;
 

@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 class PositionFilterTest {
 
     @Test
-    fun firstFixPassesThroughVerbatimIncludingAltitude() {
+    fun firstPositionPassesThroughVerbatimIncludingAltitude() {
         val filter = PositionFilter()
         val first = GeoPoint(37.7749, -122.4194, altMeters = 42.5)
 

@@ -118,19 +118,29 @@ class ExcursionController {
         if (!LodestarCore.shouldAcceptQuality(quality, nowMs, _lastGoodQualityMs)) {
             return;
         }
-        if (quality != null && quality >= LodestarCore.QUALITY_USABLE) {
+        var accepted = acceptPosition(lat, lng, alt, speedMps, courseDeg, nowMs);
+        if (accepted && quality != null && quality >= LodestarCore.QUALITY_USABLE) {
             _lastGoodQualityMs = nowMs;
         }
-        onPosition(lat, lng, alt, speedMps, courseDeg);
     }
 
     function onPosition(lat as Double, lng as Double, alt as Double?, speedMps as Double, courseDeg as Double?) as Void {
-        var nowMs = _clock.nowTimerMs();
+        acceptPosition(lat, lng, alt, speedMps, courseDeg, _clock.nowTimerMs());
+    }
+
+    private function acceptPosition(
+        lat as Double,
+        lng as Double,
+        alt as Double?,
+        speedMps as Double,
+        courseDeg as Double?,
+        nowMs as Number
+    ) as Boolean {
         if (_selfLat != null && _selfLng != null && _lastAcceptedPosMs != null) {
             if (LodestarCore.isTeleportOutlier(_selfLat, _selfLng, _lastAcceptedPosMs, lat, lng, nowMs)) {
                 _consecutiveTeleportRejections += 1;
                 if (_consecutiveTeleportRejections < LodestarCore.MAX_CONSECUTIVE_TELEPORT_REJECTIONS) {
-                    return;
+                    return false;
                 }
             }
         }
@@ -150,6 +160,7 @@ class ExcursionController {
         }
         _recorder.markDataRecorded();
         _lifecycle.requestUpdate();
+        return true;
     }
 
     function isPaused() as Boolean { return _isPaused; }

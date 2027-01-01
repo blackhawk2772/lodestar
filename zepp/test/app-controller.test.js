@@ -154,10 +154,12 @@ describe("createZeppAppController (ports & adapters)", () => {
     assert.equal(h.controller.getState().view.isSelfHost, true);
     assert.equal(h.controller.getState().view.targets.length, 1);
 
-    // Sensor Position derives fallback speed/course on movement
+    // Sensor Position derives fallback speed/course on sustained movement
     h.sensors.onPos({ lat: 37.7749, lng: -122.4194, alt_m: 100 });
     h.advanceMs(5000);
     h.sensors.onPos({ lat: 37.7750, lng: -122.4194, alt_m: 102 });
+    h.advanceMs(5000);
+    h.sensors.onPos({ lat: 37.7752, lng: -122.4194, alt_m: 104 });
     assert.equal(h.controller.getState().view.headingSource, "gps_course");
 
     // Background cadence switch
@@ -292,5 +294,10 @@ describe("createZeppAppController (ports & adapters)", () => {
     const syncReq = h.requests.find((r) => r.type === "SYNC");
     assert.ok(syncReq);
     assert.notEqual(syncReq.payload.position?.lat, 37.7794);
+
+    // Accepted noisy stationary jitter must NOT flip magnetometer heading to a bogus raw bearing.
+    h.advanceMs(2000);
+    h.sensors.onPos({ lat: 37.775035, lng: -122.4194, alt_m: 100, accuracy_m: 40 });
+    assert.equal(h.controller.getState().view.headingSource, "magnetometer");
   });
 });
