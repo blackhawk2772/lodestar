@@ -261,4 +261,36 @@ describe("createZeppAppController (ports & adapters)", () => {
     assert.equal(h3.sensors.started, false);
     assert.equal(h3.workout.saved, 1);
   });
+
+  it("drops multipath teleport before target distance, course, workout recording, or sync upload", async () => {
+    const h = createTestHarness({
+      settings: {
+        displayName: "Alex",
+        joinCode: "",
+        backendBaseUrl: "http://127.0.0.1:8080",
+        recordActivity: true,
+        activitySport: "Hiking",
+      },
+    });
+    await h.controller.start();
+    h.sensors.onHead(90);
+    h.sensors.onPos({ lat: 37.7749, lng: -122.4194, alt_m: 100, accuracy_m: 5 });
+    const beforeTarget = h.controller.getState().view.focusedTarget;
+    assert.equal(h.workout.points.length, 1);
+    assert.equal(h.controller.getState().view.headingSource, "magnetometer");
+
+    // ~500m multipath jump in 2s must be dropped completely.
+    h.advanceMs(2000);
+    h.sensors.onPos({ lat: 37.7794, lng: -122.4194, alt_m: 100, accuracy_m: 10 });
+    const afterTarget = h.controller.getState().view.focusedTarget;
+    assert.equal(afterTarget.distanceMeters, beforeTarget.distanceMeters);
+    assert.equal(h.controller.getState().view.headingSource, "magnetometer");
+    assert.equal(h.workout.points.length, 1);
+
+    h.requests.length = 0;
+    await h.controller.syncOnce();
+    const syncReq = h.requests.find((r) => r.type === "SYNC");
+    assert.ok(syncReq);
+    assert.notEqual(syncReq.payload.position?.lat, 37.7794);
+  });
 });

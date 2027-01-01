@@ -7,6 +7,7 @@ import {
   computeArrowPolygon,
   createActivityRecorderState,
   createExcursionEngine,
+  createPositionFilter,
   createWatchCadence,
   distanceMeters,
   elevationDeltaMeters,
@@ -50,9 +51,9 @@ describe("Slice 1: pure geospatial, join-code, heading, staleness, and cadence",
       assert.equal(formatElevationDelta(v.expectedElevationDeltaM), v.expectedElevationLabel);
     }
     assert.equal(elevationDeltaMeters({ lat: 0, lng: 0 }, { lat: 0, lng: 0, alt_m: 10 }), null);
-    assert.equal(formatDistance(1000), "1.0 km");
-    assert.equal(formatDistance(999.6), "1.0 km");
-    assert.equal(formatDistance(2000), "2.0 km");
+    for (const row of vectors.distanceLabels) {
+      assert.equal(formatDistance(row.meters), row.expected, `formatDistance(${row.meters})`);
+    }
     assert.equal(formatElevationDelta(-12.6), "-13 m");
   });
 
@@ -317,5 +318,54 @@ describe("Slice 3: opt-in local ActivityRecording lifecycle (single pause model)
     rec.start();
     rec.recordPoint();
     assert.equal(rec.onForcedTermination(), "AUTO_SAVE");
+  });
+});
+
+describe("Ticket 04: Zepp OS teleport rejection and accuracy-weighted Kalman position filter", () => {
+  it("passes first fix verbatim, rejects multipath teleports, resets after 3, damps jitter, tracks motion, and wraps antimeridian", () => {
+    const filter = createPositionFilter();
+    const first = { lat: 37.7749, lng: -122.4194, alt_m: 42.5, accuracy_m: 5, speed_mps: 0, elapsed_ms: 1000 };
+    assert.deepEqual(filter.filter(first), first);
+
+    // Multipath spike (~500m in 2s) is rejected without corrupting filter state.
+    const spike = { lat: 37.7794, lng: -122.4194, alt_m: 42.5, accuracy_m: 10, speed_mps: 0, elapsed_ms: 3000 };
+    assert.equal(filter.filter(spike), null);
+
+    // Noisy 40m stationary fix ~15m North is damped to < 2m from origin.
+    const jitter = { lat: 37.775035, lng: -122.4194, alt_m: 42.5, accuracy_m: 40, speed_mps: 0, elapsed_ms: 4000 };
+    const damped = filter.filter(jitter);
+    assert.ok(damped !== null);
+    assert.ok(distanceMeters(first, damped) < 2.0, `Expected < 2m jitter, got ${distanceMeters(first, damped)}`);
+
+    // Escape hatch: 3 consecutive rejected teleports reset and accept the new Position.
+    const relocated = { lat: 37.7850, lng: -122.4194, alt_m: 15, accuracy_m: 5, speed_mps: 0, elapsed_ms: 6000 };
+    assert.equal(filter.filter(relocated), null);
+    assert.equal(filter.filter({ ...relocated, elapsed_ms: 7000 }), null);
+    const escaped = filter.filter({ ...relocated, elapsed_ms: 8000 });
+    assert.ok(escaped !== null);
+    assert.equal(escaped.lat, relocated.lat);
+    assert.equal(escaped.lng, relocated.lng);
+
+    // Moving participant (~6 m/s northward) tracks within 10m lag.
+    filter.reset();
+    const stepLatPerSec = 6.0 / 111195.0;
+    let latest = filter.filter({ lat: 37.7749, lng: -122.4194, accuracy_m: 5, speed_mps: 6, elapsed_ms: 0 });
+    for (let sec = 2; sec <= 20; sec += 2) {
+      latest = filter.filter({
+        lat: 37.7749 + stepLatPerSec * sec,
+        lng: -122.4194,
+        accuracy_m: 5,
+        speed_mps: 6,
+        elapsed_ms: sec * 1000,
+      });
+    }
+    const trueEnd = { lat: 37.7749 + stepLatPerSec * 20, lng: -122.4194 };
+    assert.ok(distanceMeters(trueEnd, latest) < 10.0, `Expected < 10m lag, got ${distanceMeters(trueEnd, latest)}`);
+
+    // Antimeridian wraps shortest-arc.
+    filter.reset();
+    filter.filter({ lat: 0, lng: 179.9999, accuracy_m: 5, speed_mps: 5, elapsed_ms: 1000 });
+    const wrapped = filter.filter({ lat: 0, lng: -179.9999, accuracy_m: 5, speed_mps: 5, elapsed_ms: 6000 });
+    assert.ok(Math.abs(wrapped.lng) > 179.9, `Expected lng near +/-180, got ${wrapped.lng}`);
   });
 });

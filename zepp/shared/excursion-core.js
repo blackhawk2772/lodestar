@@ -155,6 +155,115 @@ export function evaluateStaleness(serverReceivedAtIso, nowEpochMs) {
   return { ageSeconds, isStale: true, label };
 }
 
+export function createPositionFilter({
+  maxPlausibleSpeedMps = 45.0,
+  minTeleportDistanceMeters = 30.0,
+  maxConsecutiveRejections = 3,
+  defaultAccuracyMeters = 15.0,
+  minAccuracyMeters = 3.0,
+  maxAccuracyMeters = 150.0,
+  stationarySpeedThresholdMps = 0.8,
+  stationaryProcessSpeedMps = 0.5,
+  defaultMovingProcessSpeedMps = 3.0,
+} = {}) {
+  let initialized = false;
+  let lat = 0;
+  let lng = 0;
+  let varianceM2 = 0;
+  let lastElapsedMs = null;
+  let consecutiveRejections = 0;
+
+  function normalizeAccuracy(accuracyMeters) {
+    const raw =
+      typeof accuracyMeters === "number" && Number.isFinite(accuracyMeters) && accuracyMeters > 0
+        ? accuracyMeters
+        : defaultAccuracyMeters;
+    return Math.min(maxAccuracyMeters, Math.max(minAccuracyMeters, raw));
+  }
+
+  function shortestLngDelta(fromLng, toLng) {
+    let delta = (toLng - fromLng) % 360.0;
+    if (delta > 180.0) delta -= 360.0;
+    if (delta <= -180.0) delta += 360.0;
+    return delta;
+  }
+
+  function wrapLongitude(value) {
+    let wrapped = (((value + 180.0) % 360.0) + 360.0) % 360.0 - 180.0;
+    if (wrapped === -180.0) wrapped = 180.0;
+    return wrapped;
+  }
+
+  function initializeTo(sample, sigma, elapsedMs) {
+    initialized = true;
+    lat = sample.lat;
+    lng = sample.lng;
+    varianceM2 = sigma * sigma;
+    lastElapsedMs = elapsedMs;
+    consecutiveRejections = 0;
+  }
+
+  return {
+    filter(sample) {
+      if (!sample || typeof sample.lat !== "number" || typeof sample.lng !== "number") {
+        return null;
+      }
+      const elapsedMs = typeof sample.elapsed_ms === "number" ? sample.elapsed_ms : 0;
+      const sigma = normalizeAccuracy(sample.accuracy_m);
+
+      if (!initialized) {
+        initializeTo(sample, sigma, elapsedMs);
+        return { ...sample };
+      }
+
+      const dtSec = Math.max(0, (elapsedMs - lastElapsedMs) / 1000.0);
+      if (dtSec > 0) {
+        const jumpMeters = distanceMeters({ lat, lng }, sample);
+        if (jumpMeters >= minTeleportDistanceMeters && jumpMeters / dtSec > maxPlausibleSpeedMps) {
+          consecutiveRejections += 1;
+          if (consecutiveRejections < maxConsecutiveRejections) {
+            return null;
+          }
+          initializeTo(sample, sigma, elapsedMs);
+          return { ...sample };
+        }
+      }
+
+      consecutiveRejections = 0;
+
+      const rawSpeed = sample.speed_mps;
+      let qMps;
+      if (typeof rawSpeed === "number" && Number.isFinite(rawSpeed) && rawSpeed < stationarySpeedThresholdMps) {
+        qMps = stationaryProcessSpeedMps;
+      } else {
+        const movingSpeed =
+          typeof rawSpeed === "number" && Number.isFinite(rawSpeed) && rawSpeed >= 0
+            ? rawSpeed
+            : defaultMovingProcessSpeedMps;
+        qMps = Math.max(movingSpeed, defaultMovingProcessSpeedMps);
+      }
+
+      varianceM2 += dtSec * qMps * qMps;
+      const r = sigma * sigma;
+      const gain = varianceM2 / (varianceM2 + r);
+      lat += gain * (sample.lat - lat);
+      lng = wrapLongitude(lng + gain * shortestLngDelta(lng, sample.lng));
+      varianceM2 = (1.0 - gain) * varianceM2;
+      lastElapsedMs = elapsedMs;
+
+      return { ...sample, lat, lng };
+    },
+    reset() {
+      initialized = false;
+      lat = 0;
+      lng = 0;
+      varianceM2 = 0;
+      lastElapsedMs = null;
+      consecutiveRejections = 0;
+    },
+  };
+}
+
 export function createWatchCadence({
   activeIntervalMs = 12000,
   backgroundIntervalMs = 45000,

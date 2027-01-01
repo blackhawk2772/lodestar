@@ -2,6 +2,7 @@ import {
   bearingDegrees,
   createActivityRecorderState,
   createExcursionEngine,
+  createPositionFilter,
   distanceMeters,
   resolveOnboardingAction,
 } from "./excursion-core.js";
@@ -36,6 +37,7 @@ export function createZeppAppController({
   nowEpochMsProvider = () => Date.now(),
 } = {}) {
   const engine = createExcursionEngine({ nowEpochMsProvider });
+  const positionFilter = createPositionFilter();
   let recorder = createActivityRecorderState();
   let pollTimerId = null;
   let sensorsActive = false;
@@ -74,6 +76,7 @@ export function createZeppAppController({
       sensorPort.stop();
     }
     lastGeoSample = null;
+    positionFilter.reset();
   }
 
   function scheduleNextPoll() {
@@ -90,11 +93,12 @@ export function createZeppAppController({
   function handleSensorPosition(raw) {
     if (!raw || typeof raw.lat !== "number" || typeof raw.lng !== "number") return;
     const nowMs = nowEpochMsProvider();
+    const elapsedMs = typeof raw.elapsed_ms === "number" ? raw.elapsed_ms : nowMs;
     let speedMps = typeof raw.speed_mps === "number" && Number.isFinite(raw.speed_mps) ? raw.speed_mps : null;
     let headingDeg = typeof raw.heading_deg === "number" && Number.isFinite(raw.heading_deg) ? raw.heading_deg : null;
 
-    if (lastGeoSample && nowMs > lastGeoSample.elapsed_ms) {
-      const dtSec = (nowMs - lastGeoSample.elapsed_ms) / 1000.0;
+    if (lastGeoSample && elapsedMs > lastGeoSample.elapsed_ms) {
+      const dtSec = (elapsedMs - lastGeoSample.elapsed_ms) / 1000.0;
       const distM = distanceMeters(lastGeoSample, raw);
       if (speedMps === null) {
         speedMps = distM / dtSec;
@@ -104,7 +108,7 @@ export function createZeppAppController({
       }
     }
 
-    const pos = {
+    const candidate = {
       lat: raw.lat,
       lng: raw.lng,
       alt_m: typeof raw.alt_m === "number" ? raw.alt_m : undefined,
@@ -112,14 +116,17 @@ export function createZeppAppController({
       accuracy_m: typeof raw.accuracy_m === "number" ? raw.accuracy_m : undefined,
       speed_mps: speedMps !== null ? speedMps : 0,
       recorded_at: raw.recorded_at || new Date(nowMs).toISOString(),
-      elapsed_ms: typeof raw.elapsed_ms === "number" ? raw.elapsed_ms : nowMs,
+      elapsed_ms: elapsedMs,
     };
-    lastGeoSample = pos;
+    const filtered = positionFilter.filter(candidate);
+    if (!filtered) return;
 
-    engine.onPosition(pos);
+    lastGeoSample = filtered;
+
+    engine.onPosition(filtered);
     if (recorder.isRecording) {
       recorder.recordPoint();
-      workoutPort.recordPosition(pos);
+      workoutPort.recordPosition(filtered);
     }
     notify();
   }
