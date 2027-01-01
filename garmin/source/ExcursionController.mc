@@ -39,6 +39,9 @@ class ExcursionController {
     private var _hasMagHeading as Boolean = false;
     private var _lastSentSample as LodestarCore.PositionSample? = null;
     private var _pendingSentSample as LodestarCore.PositionSample? = null;
+    private var _lastGoodQualityMs as Number? = null;
+    private var _lastAcceptedPosMs as Number? = null;
+    private var _consecutiveTeleportRejections as Number = 0;
 
     private var _focusedTargetId as String? = null;
     private var _hasExplicitFocus as Boolean = false;
@@ -103,7 +106,36 @@ class ExcursionController {
         _lifecycle.requestUpdate();
     }
 
+    function onPositionWithQuality(
+        lat as Double,
+        lng as Double,
+        alt as Double?,
+        speedMps as Double,
+        courseDeg as Double?,
+        quality as Number?
+    ) as Void {
+        var nowMs = _clock.nowTimerMs();
+        if (!LodestarCore.shouldAcceptQuality(quality, nowMs, _lastGoodQualityMs)) {
+            return;
+        }
+        if (quality != null && quality >= LodestarCore.QUALITY_USABLE) {
+            _lastGoodQualityMs = nowMs;
+        }
+        onPosition(lat, lng, alt, speedMps, courseDeg);
+    }
+
     function onPosition(lat as Double, lng as Double, alt as Double?, speedMps as Double, courseDeg as Double?) as Void {
+        var nowMs = _clock.nowTimerMs();
+        if (_selfLat != null && _selfLng != null && _lastAcceptedPosMs != null) {
+            if (LodestarCore.isTeleportOutlier(_selfLat, _selfLng, _lastAcceptedPosMs, lat, lng, nowMs)) {
+                _consecutiveTeleportRejections += 1;
+                if (_consecutiveTeleportRejections < LodestarCore.MAX_CONSECUTIVE_TELEPORT_REJECTIONS) {
+                    return;
+                }
+            }
+        }
+        _consecutiveTeleportRejections = 0;
+        _lastAcceptedPosMs = nowMs;
         _selfLat = lat;
         _selfLng = lng;
         _selfAlt = alt;
@@ -473,5 +505,8 @@ class ExcursionController {
         _hasMagHeading = false;
         _lastSentSample = null;
         _pendingSentSample = null;
+        _lastGoodQualityMs = null;
+        _lastAcceptedPosMs = null;
+        _consecutiveTeleportRejections = 0;
     }
 }

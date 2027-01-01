@@ -423,3 +423,80 @@ function testGarminHeadingNormalizationRetryOnFailureAndFallbackHeading(logger a
     Test.assert(relAfterClear > 89.0d && relAfterClear < 91.0d);
     return true;
 }
+
+(:test)
+function testGarminDoublePrecisionQualityGateAndTeleportFilter(logger as Test.Logger) as Boolean {
+    // 1. 64-bit Double short-range precision: 0.000045 deg latitude ≈ 5.004 m (degraded in 32-bit Float).
+    var shortDist = LodestarCore.distanceMeters(37.7749d, -122.4194d, 37.774945d, -122.4194d);
+    Test.assert(shortDist > 4.95d && shortDist < 5.05d);
+
+    // 2. Quality gating: GOOD(4)/USABLE(3) always accepted; NOT_AVAILABLE(0)/LAST_KNOWN(1) rejected;
+    // POOR(2) allowed on cold start or > 20s after good/usable lock, blocked within 20s.
+    Test.assertEqual(false, LodestarCore.shouldAcceptQuality(LodestarCore.QUALITY_NOT_AVAILABLE, 1000, null));
+    Test.assertEqual(false, LodestarCore.shouldAcceptQuality(LodestarCore.QUALITY_LAST_KNOWN, 1000, null));
+    Test.assertEqual(true, LodestarCore.shouldAcceptQuality(LodestarCore.QUALITY_POOR, 1000, null));
+    Test.assertEqual(true, LodestarCore.shouldAcceptQuality(LodestarCore.QUALITY_USABLE, 1000, null));
+    Test.assertEqual(true, LodestarCore.shouldAcceptQuality(LodestarCore.QUALITY_GOOD, 1000, null));
+    Test.assertEqual(false, LodestarCore.shouldAcceptQuality(LodestarCore.QUALITY_POOR, 21000, 1000));
+    Test.assertEqual(true, LodestarCore.shouldAcceptQuality(LodestarCore.QUALITY_POOR, 21001, 1000));
+
+    // 3. Controller quality gating + multipath teleport rejection + 3-rejection escape hatch.
+    var transport = new FakeTransport();
+    var clock = new FakeClock();
+    var timer = new FakeTimer();
+    var lifecycle = new FakeLifecycle();
+    var factory = new FakeSessionFactory();
+
+    var ctrl = new ExcursionController(
+        "http://127.0.0.1:8080",
+        "Alex",
+        "",
+        new ActivityRecorder(false, 0, factory),
+        transport,
+        clock,
+        timer,
+        lifecycle
+    );
+    ctrl.start();
+    transport.respondLast(201, {
+        "excursion_id" => "exc-q",
+        "participant_id" => "p-self",
+        "join_code" => "K7M9PX",
+        "session_token" => "tok-q",
+    });
+
+    // Cold-start QUALITY_POOR is accepted.
+    clock.timerMs = 1000;
+    ctrl.onPositionWithQuality(37.7749d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_POOR);
+    ctrl.syncNow();
+    var posCold = (transport.last()["payload"] as Dictionary)["position"] as Dictionary;
+    Test.assertEqual(37.7749d, posCold["lat"]);
+    transport.respondLast(200, { "revision" => 1, "unchanged" => true });
+
+    // QUALITY_GOOD establishes lock at t=2000; QUALITY_POOR at t=5000 (10m away) is ignored.
+    clock.timerMs = 2000;
+    ctrl.onPositionWithQuality(37.7749d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
+    clock.timerMs = 5000;
+    ctrl.onPositionWithQuality(37.7755d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_POOR);
+    ctrl.syncNow();
+    var posAfterPoor = (transport.last()["payload"] as Dictionary)["position"];
+    Test.assert(posAfterPoor == null);
+    transport.respondLast(200, { "revision" => 1, "unchanged" => true });
+
+    // Multipath teleport (~500m in 2s) is dropped on attempts 1 & 2, accepted on 3 (escape hatch).
+    clock.timerMs = 4000;
+    ctrl.onPositionWithQuality(37.7794d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
+    clock.timerMs = 5000;
+    ctrl.onPositionWithQuality(37.7794d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
+    ctrl.syncNow();
+    var posDropped = (transport.last()["payload"] as Dictionary)["position"];
+    Test.assert(posDropped == null);
+    transport.respondLast(200, { "revision" => 1, "unchanged" => true });
+
+    clock.timerMs = 6000;
+    ctrl.onPositionWithQuality(37.7794d, -122.4194d, 100.0d, 0.0d, null, LodestarCore.QUALITY_GOOD);
+    ctrl.syncNow();
+    var posEscaped = (transport.last()["payload"] as Dictionary)["position"] as Dictionary;
+    Test.assertEqual(37.7794d, posEscaped["lat"]);
+    return true;
+}

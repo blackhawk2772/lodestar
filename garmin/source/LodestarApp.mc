@@ -48,11 +48,38 @@ class LodestarApp extends Application.AppBase {
         );
         _controller.start();
 
-        Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPosition));
+        enableBestLocationEvents();
         if (recordActivity) {
             Sensor.setEnabledSensors([Sensor.SENSOR_HEARTRATE]);
         }
         Sensor.enableSensorEvents(method(:onSensor));
+    }
+
+    private function enableBestLocationEvents() as Void {
+        if (Position has :hasConfigurationSupport) {
+            var options = {
+                :acquisitionType => Position.LOCATION_CONTINUOUS,
+            };
+            if ((Position has :CONFIGURATION_SAT_IQ) &&
+                Position.hasConfigurationSupport(Position.CONFIGURATION_SAT_IQ)) {
+                options[:configuration] = Position.CONFIGURATION_SAT_IQ;
+                Position.enableLocationEvents(options, method(:onPosition));
+                return;
+            }
+            if ((Position has :CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5) &&
+                Position.hasConfigurationSupport(Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5)) {
+                options[:configuration] = Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1_L5;
+                Position.enableLocationEvents(options, method(:onPosition));
+                return;
+            }
+            if ((Position has :CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1) &&
+                Position.hasConfigurationSupport(Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1)) {
+                options[:configuration] = Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1;
+                Position.enableLocationEvents(options, method(:onPosition));
+                return;
+            }
+        }
+        Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPosition));
     }
 
     function stopSensors() as Void {
@@ -63,11 +90,6 @@ class LodestarApp extends Application.AppBase {
 
     function onPosition(info as Position.Info) as Void {
         if (_controller == null || info.position == null) {
-            return;
-        }
-        if (info.accuracy == null ||
-            info.accuracy == Position.QUALITY_NOT_AVAILABLE ||
-            info.accuracy == Position.QUALITY_LAST_KNOWN) {
             return;
         }
         var degs = info.position.toDegrees();
@@ -90,7 +112,7 @@ class LodestarApp extends Application.AppBase {
             ? LodestarCore.normalizeDegrees360(Math.toDegrees(info.heading).toDouble())
             : null;
         var speedMps = (info.speed != null && info.speed > 0) ? info.speed.toDouble() : 0.0d;
-        _controller.onPosition(lat, lng, alt, speedMps, courseDeg);
+        _controller.onPositionWithQuality(lat, lng, alt, speedMps, courseDeg, info.accuracy as Number?);
     }
 
     function onSensor(info as Sensor.Info) as Void {

@@ -2,13 +2,22 @@ import Toybox.Lang;
 import Toybox.Math;
 
 module LodestarCore {
-    const EARTH_RADIUS_M = 6371000.0;
-    const GPS_COURSE_SPEED_THRESHOLD_MPS = 1.39; // ~5 km/h
+    const EARTH_RADIUS_M = 6371000.0d;
+    const GPS_COURSE_SPEED_THRESHOLD_MPS = 1.39d; // ~5 km/h
     const STALE_THRESHOLD_SECONDS = 60;
     const ACTIVE_POLL_INTERVAL_MS = 12000;
     const BACKGROUND_POLL_INTERVAL_MS = 45000;
-    const MIN_DISPLACEMENT_METERS = 3.0;
+    const MIN_DISPLACEMENT_METERS = 3.0d;
     const HEARTBEAT_MS = 30000;
+    const QUALITY_NOT_AVAILABLE = 0;
+    const QUALITY_LAST_KNOWN = 1;
+    const QUALITY_POOR = 2;
+    const QUALITY_USABLE = 3;
+    const QUALITY_GOOD = 4;
+    const GOOD_QUALITY_RETENTION_MS = 20000;
+    const MAX_PLAUSIBLE_SPEED_MPS = 45.0d;
+    const MIN_TELEPORT_DISTANCE_M = 30.0d;
+    const MAX_CONSECUTIVE_TELEPORT_REJECTIONS = 3;
     const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
     class PositionSample {
@@ -53,11 +62,11 @@ module LodestarCore {
 
     function normalizeDegrees360(deg as Double) as Double {
         var mod = deg;
-        while (mod < 0.0) {
-            mod += 360.0;
+        while (mod < 0.0d) {
+            mod += 360.0d;
         }
-        while (mod >= 360.0) {
-            mod -= 360.0;
+        while (mod >= 360.0d) {
+            mod -= 360.0d;
         }
         return mod;
     }
@@ -217,32 +226,33 @@ module LodestarCore {
         if (lat1Deg == lat2Deg && lng1Deg == lng2Deg) {
             return 0.0d;
         }
-        var lat1 = Math.toRadians(lat1Deg);
-        var lat2 = Math.toRadians(lat2Deg);
-        var dLng = Math.toRadians(lng2Deg - lng1Deg);
-        var y = Math.sin(dLng) * Math.cos(lat2);
-        var x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
-        return normalizeDegrees360(Math.toDegrees(Math.atan2(y, x)));
+        var lat1 = Math.toRadians(lat1Deg).toDouble();
+        var lat2 = Math.toRadians(lat2Deg).toDouble();
+        var dLng = Math.toRadians(lng2Deg - lng1Deg).toDouble();
+        var y = Math.sin(dLng).toDouble() * Math.cos(lat2).toDouble();
+        var x = Math.cos(lat1).toDouble() * Math.sin(lat2).toDouble() -
+            Math.sin(lat1).toDouble() * Math.cos(lat2).toDouble() * Math.cos(dLng).toDouble();
+        return normalizeDegrees360(Math.toDegrees(Math.atan2(y, x)).toDouble());
     }
 
     function distanceMeters(lat1Deg as Double, lng1Deg as Double, lat2Deg as Double, lng2Deg as Double) as Double {
-        var lat1 = Math.toRadians(lat1Deg);
-        var lat2 = Math.toRadians(lat2Deg);
-        var dLat = Math.toRadians(lat2Deg - lat1Deg);
-        var dLng = Math.toRadians(lng2Deg - lng1Deg);
-        var sLat = Math.sin(dLat / 2.0);
-        var sLng = Math.sin(dLng / 2.0);
-        var a = sLat * sLat + Math.cos(lat1) * Math.cos(lat2) * sLng * sLng;
-        if (a < 0.0) { a = 0.0; }
-        if (a > 1.0) { a = 1.0; }
-        var c = 2.0 * Math.atan2(Math.sqrt(a), Math.sqrt(1.0 - a));
+        var lat1 = Math.toRadians(lat1Deg).toDouble();
+        var lat2 = Math.toRadians(lat2Deg).toDouble();
+        var dLat = Math.toRadians(lat2Deg - lat1Deg).toDouble();
+        var dLng = Math.toRadians(lng2Deg - lng1Deg).toDouble();
+        var sLat = Math.sin(dLat / 2.0d).toDouble();
+        var sLng = Math.sin(dLng / 2.0d).toDouble();
+        var a = sLat * sLat + Math.cos(lat1).toDouble() * Math.cos(lat2).toDouble() * sLng * sLng;
+        if (a < 0.0d) { a = 0.0d; }
+        if (a > 1.0d) { a = 1.0d; }
+        var c = 2.0d * Math.atan2(Math.sqrt(a).toDouble(), Math.sqrt(1.0d - a).toDouble()).toDouble();
         return EARTH_RADIUS_M * c;
     }
 
     function relativeBearingDegrees(targetBearingDeg as Double, deviceHeadingDeg as Double) as Double {
         var delta = normalizeDegrees360(targetBearingDeg - deviceHeadingDeg);
-        if (delta > 180.0) {
-            delta -= 360.0;
+        if (delta > 180.0d) {
+            delta -= 360.0d;
         }
         return delta;
     }
@@ -255,16 +265,46 @@ module LodestarCore {
     }
 
     function roundHalfAwayFromZero(val as Double) as Number {
-        return val >= 0.0 ? (val + 0.5).toNumber() : (val - 0.5).toNumber();
+        return val >= 0.0d ? (val + 0.5d).toNumber() : (val - 0.5d).toNumber();
+    }
+
+    function shouldAcceptQuality(quality as Number?, nowMs as Number, lastGoodQualityMs as Number?) as Boolean {
+        if (quality == null || quality == QUALITY_NOT_AVAILABLE || quality == QUALITY_LAST_KNOWN) {
+            return false;
+        }
+        if (quality >= QUALITY_USABLE) {
+            return true;
+        }
+        if (lastGoodQualityMs != null && (nowMs - lastGoodQualityMs) <= GOOD_QUALITY_RETENTION_MS) {
+            return false;
+        }
+        return true;
+    }
+
+    function isTeleportOutlier(
+        prevLat as Double,
+        prevLng as Double,
+        prevMs as Number,
+        newLat as Double,
+        newLng as Double,
+        newMs as Number
+    ) as Boolean {
+        var dtMs = newMs - prevMs;
+        if (dtMs <= 0) {
+            return false;
+        }
+        var dtSec = dtMs.toDouble() / 1000.0d;
+        var jumpM = distanceMeters(prevLat, prevLng, newLat, newLng);
+        return jumpM >= MIN_TELEPORT_DISTANCE_M && (jumpM / dtSec) > MAX_PLAUSIBLE_SPEED_MPS;
     }
 
     function formatDistance(meters as Double) as String {
-        if (meters < 0.0) { meters = 0.0; }
+        if (meters < 0.0d) { meters = 0.0d; }
         var roundedMeters = roundHalfAwayFromZero(meters);
         if (roundedMeters < 1000) {
             return roundedMeters.toString() + " m";
         }
-        var kmTenths = roundHalfAwayFromZero((meters / 1000.0) * 10.0);
+        var kmTenths = roundHalfAwayFromZero((meters / 1000.0d) * 10.0d);
         var whole = kmTenths / 10;
         var frac = kmTenths % 10;
         return whole.toString() + "." + frac.toString() + " km";
