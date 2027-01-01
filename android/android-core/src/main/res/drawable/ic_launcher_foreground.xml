@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Sky-blue navigation chevron inside the 66dp safe zone -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M54,31L75,73L66.5,73L54,59.5L41.5,73L33,73Z" />
+</vector>
