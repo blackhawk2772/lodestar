@@ -23,9 +23,8 @@ const ONLINE_WINDOW_SECS: i64 = 90;
 const SYNC_RATE_WINDOW_SECS: i64 = 10;
 const MAX_SYNCS_PER_WINDOW: usize = 10;
 
-pub const EXCURSION_DURATION_BUCKETS_SECS: [u64; 9] = [
-    60, 300, 900, 1_800, 3_600, 7_200, 14_400, 28_800, 86_400,
-];
+pub const EXCURSION_DURATION_BUCKETS_SECS: [u64; 9] =
+    [60, 300, 900, 1_800, 3_600, 7_200, 14_400, 28_800, 86_400];
 pub const EXCURSION_PEAK_PARTICIPANTS_BUCKETS: [u64; 7] = [1, 2, 3, 5, 10, 20, 30];
 
 pub trait Clock: Send + Sync {
@@ -629,7 +628,9 @@ impl ExcursionStore {
             sync_timestamps: Vec::new(),
         };
         excursion.participants.insert(participant_id, participant);
-        excursion.peak_participants = excursion.peak_participants.max(excursion.participants.len());
+        excursion.peak_participants = excursion
+            .peak_participants
+            .max(excursion.participants.len());
         excursion.revision += 1;
         let expires_at = excursion.expires_at;
         store.stats.participants_joined_guest_total += 1;

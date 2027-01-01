@@ -128,7 +128,11 @@ impl Metrics {
             "# HELP lodestar_active_excursions Number of currently active non-expired Excursions."
         );
         let _ = writeln!(out, "# TYPE lodestar_active_excursions gauge");
-        let _ = writeln!(out, "lodestar_active_excursions {}", stats.active_excursions);
+        let _ = writeln!(
+            out,
+            "lodestar_active_excursions {}",
+            stats.active_excursions
+        );
 
         let _ = writeln!(
             out,
@@ -221,10 +225,7 @@ impl Metrics {
             out,
             "# HELP lodestar_excursion_peak_participants Peak Participant count reached by completed Excursions."
         );
-        let _ = writeln!(
-            out,
-            "# TYPE lodestar_excursion_peak_participants histogram"
-        );
+        let _ = writeln!(out, "# TYPE lodestar_excursion_peak_participants histogram");
         for (idx, &bound) in EXCURSION_PEAK_PARTICIPANTS_BUCKETS.iter().enumerate() {
             let _ = writeln!(
                 out,
